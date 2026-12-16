@@ -1,0 +1,41 @@
+{
+  "name": "nocturne-controller-lite",
+  "version": "0.1.8",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -H 127.0.0.1 -p 3002",
+    "build": "next build",
+    "postbuild": "node scripts/standalone-without-data.mjs",
+    "start": "next start -H 127.0.0.1 -p 3002",
+    "lint": "oxlint",
+    "typecheck": "tsc --noEmit --incremental false",
+    "test": "node --test \"desktop/*.test.cjs\" \"scripts/release/*.test.mjs\" \"scripts/game-watch/*.test.mjs\"",
+    "test:game": "node --test --test-concurrency=1 \"tests/game/*.test.mjs\"",
+    "desktop:typecheck": "npm --prefix desktop run typecheck",
+    "desktop:stage": "npm run build && node scripts/desktop-prepare.mjs",
+    "desktop:dev": "npm run desktop:stage && npm --prefix desktop start",
+    "desktop:dist": "npm run desktop:stage && npm --prefix desktop run dist",
+    "game:check": "node scripts/game-watch/check.mjs",
+    "release:bump": "node scripts/release/bump.mjs",
+    "release:build": "node scripts/release/build.mjs",
+    "release:check": "node scripts/release/check.mjs",
+    "release:publish": "node scripts/release/publish.mjs",
+    "release:rollback": "node scripts/release/rollback.mjs"
+  },
+  "dependencies": {
+    "next": "^16.4.6",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
+    "server-only": "^0.0.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.3",
+    "@types/node": "^22.20.2",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "oxlint": "^1.95.0",
+    "postcss": "^8.5.28",
+    "tailwindcss": "^4.3.3",
+    "typescript": "^7.0.2"
+  }
+}

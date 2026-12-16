@@ -1,0 +1,23 @@
+node_modules
+.next
+.env*
+!.env.example
+*.tsbuildinfo
+next-env.d.ts
+
+# Local operator state: keys, the password hash, switches and logs.
+.data
+
+# A packed copy of .data holds the keys.
+data.tgz
+
+# The desktop app's build: the server staged for packing, and the installers.
+desktop/.stage
+desktop/dist
+
+# The game's own world file and saved copies of the game are not ours to share.
+static-world*.json*
+game-snapshots
+
+# Personal tool settings.
+.claude

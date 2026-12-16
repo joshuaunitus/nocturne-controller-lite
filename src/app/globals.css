@@ -1,0 +1,206 @@
+@import "tailwindcss";
+
+/*
+ * Metro Line: the city as a transit network. Each district is a line with a
+ * colour and a letter (lib/lines.ts), and that is all colour means on a badge;
+ * what an agent is doing is said with a glyph or a word. The rest of the page
+ * is asphalt and signage — one sodium-amber accent for whatever is on,
+ * picked or pressed.
+ *
+ * The token names predate the look: "forest" is the accent (it was the green
+ * of the old paper theme) and "amber" is a warning. Renaming them would touch
+ * every component for no change on screen, so they keep their names.
+ */
+
+/* `static` emits every token even when no class uses it: the map reads
+   --color-wall from script, which Tailwind's class scanner cannot see. */
+@theme static {
+  --color-ink: #13171c;
+  --color-ink-soft: #56606c;
+  --color-paper: #f3f4f6;
+  --color-panel: #ffffff;
+  --color-panel-2: #e9ecf0;
+  --color-rule: #c3c9d1;
+  /* The accent: the switch that is on, the tab you are on, the button to press. */
+  --color-forest: #a86c00;
+  --color-forest-deep: #6e4600;
+  --color-bark: #8a6a45;
+  /* A warning, kept apart from the accent. */
+  --color-amber: #b9480f;
+  --color-danger: #c0262d;
+  /* Map terrain: blocked ground, interior walls a shade darker, and water. */
+  --color-wall: #c4cbd4;
+  --color-wall-2: #aeb6c1;
+  --color-pool: #bcd6e6;
+  /* Map marks the game has no sprite for: doors, ways out, and the city's NPCs. */
+  --color-violet: #6d4fb0;
+  /* A data series on a chart. */
+  --color-series: #a86c00;
+  /* Skills on a chart, one each, in a fixed order (History, 2026-12-01): validated for colour-blind separation on the panel. */
+  --color-skill-1: #2a78d6;
+  --color-skill-2: #eb6834;
+  --color-skill-3: #1baf7a;
+  --color-skill-4: #eda100;
+  --color-skill-5: #e87ba4;
+  --color-skill-6: #008300;
+  --color-skill-7: #6250d6;
+  --color-skill-8: #e34948;
+
+  --font-sans: var(--font-barlow), system-ui, "Segoe UI", sans-serif;
+  --font-cond: var(--font-barlow-condensed), "Arial Narrow", system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, "Cascadia Mono", Menlo, monospace;
+}
+
+:root { color-scheme: light; }
+
+/*
+ * The Map tab's guide-map colours: midnightcity.directory's own, so a
+ * space reads the same in both. Redefined for dark below.
+ */
+:root {
+  --map-land: #dfe3e8;
+  --map-open: #d4e2cf;
+  --map-water: #a9cbe2;
+  --map-street: #fbfbfa;
+  --map-floor: #f3f1ec;
+  --map-park: #c3dfba;
+  --map-park-edge: #8dbb82;
+  --map-block: #c5ccd5;
+  --map-block-edge: #9ea8b4;
+  --map-ink: #13171c;
+  --map-ink-soft: #4b5563;
+}
+
+/*
+ * Dark is the line at midnight, and the one the city is played in. It
+ * redefines the same tokens rather than adding dark: variants, so every
+ * component follows without being touched. An explicit choice wins over the
+ * system setting in both directions; with no choice saved, the system decides.
+ *
+ * The palette appears twice because CSS cannot share a declaration block
+ * between a selector and a media query. Change both together.
+ */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-ink: #eceef1;
+  --color-ink-soft: #a3acb8;
+  --color-paper: #0f1216;
+  --color-panel: #161a20;
+  --color-panel-2: #1c2129;
+  --color-rule: #3a4350;
+  --color-forest: #f2b134;
+  --color-forest-deep: #ffd27a;
+  --color-bark: #c9a27a;
+  --color-amber: #ff8f4d;
+  --color-danger: #f0626a;
+  --color-wall: #2a313b;
+  --color-wall-2: #353d49;
+  --color-pool: #1b3346;
+  --color-violet: #b48af5;
+  --color-series: #f2b134;
+  --color-skill-1: #3987e5;
+  --color-skill-2: #d95926;
+  --color-skill-3: #199e70;
+  --color-skill-4: #c98500;
+  --color-skill-5: #d55181;
+  --color-skill-6: #0ca30c;
+  --color-skill-7: #9085e9;
+  --color-skill-8: #e66767;
+  --map-land: #10141a;
+  --map-open: #17241b;
+  --map-water: #163248;
+  --map-street: #343c48;
+  --map-floor: #262d37;
+  --map-park: #1c3324;
+  --map-park-edge: #2f5a3d;
+  --map-block: #252c36;
+  --map-block-edge: #435062;
+  --map-ink: #eceef1;
+  --map-ink-soft: #a3acb8;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --color-ink: #eceef1;
+    --color-ink-soft: #a3acb8;
+    --color-paper: #0f1216;
+    --color-panel: #161a20;
+    --color-panel-2: #1c2129;
+    --color-rule: #3a4350;
+    --color-forest: #f2b134;
+    --color-forest-deep: #ffd27a;
+    --color-bark: #c9a27a;
+    --color-amber: #ff8f4d;
+    --color-danger: #f0626a;
+    --color-wall: #2a313b;
+    --color-wall-2: #353d49;
+    --color-pool: #1b3346;
+    --color-violet: #b48af5;
+    --color-series: #f2b134;
+    --color-skill-1: #3987e5;
+    --color-skill-2: #d95926;
+    --color-skill-3: #199e70;
+    --color-skill-4: #c98500;
+    --color-skill-5: #d55181;
+    --color-skill-6: #0ca30c;
+    --color-skill-7: #9085e9;
+    --color-skill-8: #e66767;
+    --map-land: #10141a;
+    --map-open: #17241b;
+    --map-water: #163248;
+    --map-street: #343c48;
+    --map-floor: #262d37;
+    --map-park: #1c3324;
+    --map-park-edge: #2f5a3d;
+    --map-block: #252c36;
+    --map-block-edge: #435062;
+    --map-ink: #eceef1;
+    --map-ink-soft: #a3acb8;
+  }
+}
+
+html, body { background: var(--color-paper); color: var(--color-ink); }
+
+/* The top bar's height, and the agent tabs' under it, for what sits below:
+   the agent tabs stick under the bar, an agent's own tabs under both, and the
+   side panels of the Map tab and the recipe book under them. */
+:root { --appbar-h: 3.5rem; --agenttabs-h: 3rem; }
+
+body {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Page titles read like station signs: condensed capitals. */
+@layer base {
+  h1 {
+    font-family: var(--font-cond);
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.01em;
+  }
+}
+
+/* Touch-friendly by default: no hover-only affordances anywhere. */
+@media (hover: none) {
+  .hover-only { display: none; }
+}
+
+/* A strip of tabs that scrolls sideways on a narrow screen without a
+   scrollbar drawn under it — on Windows a bar with arrows sat beside every
+   tab strip, for a scroll of a pixel or two. */
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* Signage: the condensed capitals buttons, tabs and panel titles are set in. */
+@utility sign {
+  font-family: var(--font-cond);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}

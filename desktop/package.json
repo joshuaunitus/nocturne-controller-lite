@@ -1,0 +1,24 @@
+{
+  "name": "midnight-city-controller-lite-desktop",
+  "productName": "Nocturne Controller Lite",
+  "version": "0.1.8",
+  "description": "Controller Lite in a window of its own, with a tray icon.",
+  "author": "Nocturne Controller Lite",
+  "homepage": "https://midnightcity.directory/download",
+  "desktopName": "directory.midnightcity.controllerlite.desktop",
+  "license": "MIT",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "icons": "electron scripts/make-icons.cjs",
+    "typecheck": "node ../node_modules/typescript/bin/tsc -p tsconfig.json",
+    "pack": "electron-builder --win dir --publish never --config electron-builder.config.cjs",
+    "dist": "electron-builder --win nsis --publish never --config electron-builder.config.cjs",
+    "dist:linux": "electron-builder --linux deb AppImage --x64 --publish never --config electron-builder.config.cjs"
+  },
+  "devDependencies": {
+    "electron": "45.3.2",
+    "electron-builder": "26.18.0"
+  }
+}

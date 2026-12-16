@@ -1,0 +1,18 @@
+{
+  // Type-checks the desktop app's plain-JS files against Electron's and
+  // Node's types (`npm run typecheck` here). Nothing is emitted: Electron
+  // runs the .cjs files as they are.
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": true,
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM"],
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "types": ["node"],
+    "skipLibCheck": true
+  },
+  "include": ["*.cjs", "scripts/*.cjs"]
+}

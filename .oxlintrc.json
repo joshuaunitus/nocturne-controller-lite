@@ -1,0 +1,53 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  // oxlint, not ESLint: typescript-eslint cannot load TypeScript 7.0 (no compiler API in its package),
+  // and oxlint parses TypeScript itself. Errors fail `npm run lint`; warnings are worth a look.
+  "plugins": ["typescript", "unicorn", "oxc", "react", "nextjs"],
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    // The rules eslint-config-next turns on.
+    "react/rules-of-hooks": "error",
+    "react/exhaustive-deps": "warn",
+    "nextjs/no-html-link-for-pages": "error",
+    "nextjs/no-sync-scripts": "error",
+    // React Compiler rules. This app does not use the compiler, and they flag ordinary patterns
+    // here — state reset in an effect when a prop changes, a ref kept in step during render.
+    "react/set-state-in-effect": "off",
+    "react/refs": "off",
+    "react/purity": "off",
+    "react/immutability": "off",
+    // House style: comma-joined assignments in tight search loops and scripts.
+    "eslint/no-unused-expressions": "off",
+    // Objects with a `then` field are data here (how a cue ends, a craft to send on arrival), never promises.
+    "unicorn/no-thenable": "off",
+    // Style only, and wrong at times: `[...str.slice(n)]` makes characters of a string, and a loop
+    // that deletes from a map is clearer over a copy of its keys.
+    "unicorn/no-useless-spread": "off",
+    "unicorn/no-useless-fallback-in-spread": "off",
+    "unicorn/no-new-array": "off",
+    "unicorn/prefer-string-starts-ends-with": "off",
+    // `({ secret, ...rest }) => rest` is how a field is left out.
+    "eslint/no-unused-vars": ["error", { "ignoreRestSiblings": true, "argsIgnorePattern": "^_" }]
+  },
+  "overrides": [
+    {
+      // Server code and scripts are not React: a helper whose name starts with `use` is not a hook.
+      "files": ["src/lib/**", "scripts/**", "src/proxy.ts", "src/instrumentation.ts"],
+      "rules": {
+        "react/rules-of-hooks": "off"
+      }
+    }
+  ],
+  "ignorePatterns": [
+    ".next/**",
+    ".data/**",
+    "node_modules/**",
+    "public/**",
+    "next-env.d.ts",
+    "desktop/node_modules/**",
+    "desktop/dist/**",
+    "desktop/.stage/**"
+  ]
+}

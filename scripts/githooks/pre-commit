@@ -1,0 +1,47 @@
+#!/bin/sh
+# Refuses a commit that would publish a credential.
+#
+# The only env file meant to be tracked is .env.example, and this exists so
+# that stays true by accident as well as on purpose. Enable it once per clone:
+#
+#     git config core.hooksPath scripts/githooks
+#
+# Deliberately narrow: it matches the secrets this project holds — the API
+# tokens and the password — and an Anthropic key,
+# which nobody building on this with an AI tool should commit either, rather than guessing at entropy, because a scanner that cries
+# wolf is a scanner people pass --no-verify to.
+
+fail() {
+  echo "pre-commit: refusing to commit a credential."
+  echo ""
+  echo "$1"
+  echo ""
+  echo "Secrets belong in .env (git-ignored) or in .data/, where the Keys"
+  echo "page keeps them — never in a tracked file."
+  exit 1
+}
+
+# 1. Any real env file. .env.example is the one that is meant to be here.
+staged_env=$(git diff --cached --name-only --diff-filter=ACMR |
+  grep -E '(^|/)\.env' |
+  grep -v '\.env\.example$')
+[ -n "$staged_env" ] && fail "These env files are staged:
+$staged_env"
+
+# 2. A token assigned a value that is not obviously a placeholder. Added lines
+#    only, so an untouched line can never block an unrelated commit.
+added=$(git diff --cached -U0 --diff-filter=ACMR | grep '^+' | grep -v '^+++')
+
+suspect=$(printf '%s\n' "$added" |
+  grep -E '(MCITY_API_TOKENS?|MCITY_AUTH_PASSWORD|ANTHROPIC_API_KEY)[[:space:]]*=[[:space:]]*.+' |
+  grep -vE '=[[:space:]]*(""|'"''"'|$)' |
+  grep -vE '(token-one|your-|example|placeholder|\.\.\.|<[^>]+>|xxx+)' |
+  grep -vE 'process\.env|readEnv|getenv')
+[ -n "$suspect" ] && fail "These added lines assign a real-looking secret:
+$suspect"
+
+# 3. An Anthropic key pasted anywhere at all.
+key=$(printf '%s\n' "$added" | grep -E 'sk-ant-[A-Za-z0-9_-]{8,}')
+[ -n "$key" ] && fail "An Anthropic API key appears in the staged changes."
+
+exit 0

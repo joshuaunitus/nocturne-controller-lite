@@ -1,0 +1,26 @@
+# Never let a secret or a local operator's state reach a build context: an
+# image layer keeps whatever it is given, even if a later step deletes it.
+.env
+.env.*
+!.env.example
+.data
+
+.git
+.gitignore
+node_modules
+.next
+*.tsbuildinfo
+next-env.d.ts
+
+.claude
+README.md
+*.md
+!AGENTS.md
+
+# A packed copy of .data holds the keys.
+data.tgz
+
+# The desktop app is built on its own, never into the image. Its identity.json
+# says where new versions are to be had, which the pages link to.
+desktop/*
+!desktop/identity.json

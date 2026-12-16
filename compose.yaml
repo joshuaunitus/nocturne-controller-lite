@@ -1,0 +1,30 @@
+# docker compose up -d --build
+#
+# Lite, on port 3002 with a volume of its own. Drive any one agent from ONE
+# server. Two servers holding the same keys each resume the same agents on
+# start-up and take the leases from one another, and whichever loses switches
+# its automation off. Stop `npm run dev` here before starting this, and the
+# other way round.
+
+services:
+  controller-lite:
+    build: .
+    image: nocturne-controller-lite
+    # Comes back after a crash or a reboot, and resumes every agent whose
+    # switches were on when it stopped.
+    restart: unless-stopped
+    ports:
+      # This machine only. To reach it from other devices, change this to
+      # "3002:3002" — and set the password first, either in the browser or as
+      # MCITY_AUTH_PASSWORD in .env. Until one exists, the first visitor sets it.
+      - "127.0.0.1:3002:3002"
+    env_file:
+      # Optional. MCITY_API_TOKENS and MCITY_AUTH_PASSWORD are read from here
+      # if present; keys can also be added at /keys.
+      - path: .env
+        required: false
+    volumes:
+      - controller-lite-data:/app/.data
+
+volumes:
+  controller-lite-data:

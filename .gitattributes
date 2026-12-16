@@ -1,0 +1,4 @@
+# One line ending everywhere, so a diff shows only what changed.
+* text=auto eol=lf
+*.png binary
+*.ico binary

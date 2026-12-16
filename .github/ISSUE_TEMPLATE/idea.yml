@@ -1,0 +1,16 @@
+name: An idea
+description: Something Lite could do, or do better
+labels: [idea]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+      description: What you want to get done, rather than the button you would like.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could Lite help?
+      description: Lite stays small on purpose. "What Lite keeps, and what it leaves out" in the README says what is not planned; a fork is a fine place for those.

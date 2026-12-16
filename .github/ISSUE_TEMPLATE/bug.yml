@@ -1,0 +1,49 @@
+name: Something is wrong
+description: Lite did something it should not, or did not do something it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste an API key, a password, or a file from your data folder here.** Anyone can read this page, and a key controls your agents and their crystal.
+
+        Found a way to get at someone's keys or agents? Do not open an issue: use **Security → Report a vulnerability** instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: And what you expected instead. The agent's log line on the History tab helps, if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can it be made to happen again?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: From the download's file name, or the commit you run.
+    validations:
+      required: true
+  - type: dropdown
+    id: how
+    attributes:
+      label: How do you run it?
+      options:
+        - Windows app
+        - Linux .deb
+        - Linux AppImage
+        - Docker
+        - From source (npm)
+    validations:
+      required: true
+  - type: checkboxes
+    id: safe
+    attributes:
+      label: Before you send it
+      options:
+        - label: There is no API key, password or data file in this report, or in its screenshots.
+          required: true
