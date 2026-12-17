@@ -107,7 +107,7 @@ Then, on either system, add your account's API key on the *Keys* page. The
 empty *Agents* page walks through where to get one.
 
 Lite opens in a window of its own. **Closing the window does not stop it**: it
-keeps running in the tray (the amber MC icon by the clock, or in the panel), so
+keeps running in the tray (the amber NC icon by the clock, or in the panel), so
 your agents' switches keep working. Its menu — the tray icon's, and the
 window's own App menu (Alt) — has:
 
