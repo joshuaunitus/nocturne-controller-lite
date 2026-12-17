@@ -2,7 +2,7 @@
 # The .deb's post-install script (electron-builder.config.cjs, deb.afterInstall).
 #
 # electron-builder 26.18.0's own script (app-builder-lib/templates/linux/after-install.tpl)
-# with one change: whether Chromium can run its sandbox in a user namespace is
+# with two changes. The first is at "Up to 0.1.8" below. The second: whether Chromium can run its sandbox in a user namespace is
 # tested as an unprivileged user — as the app will run — not as root. Run as
 # root the test passes even where ordinary users may not make user namespaces,
 # so chrome-sandbox was left without its setuid bit and the app stopped at
@@ -23,6 +23,15 @@ if type update-alternatives >/dev/null 2>&1; then
     update-alternatives --install '/usr/bin/${executable}' '${executable}' '/opt/${sanitizedProductName}/${executable}' 100 || ln -sf '/opt/${sanitizedProductName}/${executable}' '/usr/bin/${executable}'
 else
     ln -sf '/opt/${sanitizedProductName}/${executable}' '/usr/bin/${executable}'
+fi
+
+# Up to 0.1.8 the app lived in "/opt/Midnight City Controller Lite", and a user's start-at-sign-in entry names the
+# program there until the app is next opened, which points it here. Until then that path goes on leading to it, or an
+# update would leave nothing starting at the next sign-in, and nobody told. after-remove.sh takes the link away. Only
+# for the official package, and only over one that old ($2, the version replaced).
+FORMER_HOME='/opt/Midnight City Controller Lite'
+if [ '${executable}' = 'midnight-city-controller-lite' ] && [ -n "$2" ] && dpkg --compare-versions "$2" le 0.1.8 && [ ! -e "$FORMER_HOME" ]; then
+    ln -s '/opt/${sanitizedProductName}' "$FORMER_HOME" || true
 fi
 
 # Can an ordinary user make, and set up, a user namespace? Asked as "nobody".

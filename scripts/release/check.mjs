@@ -164,6 +164,7 @@ if (lin) {
   gate(".deb binary in /opt, 0755", binary?.perms === "-rwxr-xr-x", binary?.perms);
   gate(".deb carries chrome-sandbox", lin.deb.keyEntries.some((e) => e.path?.endsWith("/chrome-sandbox")));
   gate(".deb postinst tests the sandbox as an ordinary user", /userns_for_users/.test(lin.deb.scripts.postinst ?? ""));
+  gate(".deb keeps 0.1.8's path leading to the program after an update", /compare-versions "\$2" le 0\.1\.8/.test(lin.deb.scripts.postinst ?? "") && /rm -f "\$FORMER_HOME"/.test(lin.deb.scripts.postrm ?? ""));
   gate(".deb postinst installs the AppArmor profile", /apparmor_parser/.test(lin.deb.scripts.postinst ?? ""));
   gate(".deb AppArmor profile for the /opt binary", /userns,/.test(lin.deb.app.apparmorProfile ?? "") && /\/opt\/Nocturne Controller Lite\/midnight-city-controller-lite/.test(lin.deb.app.apparmorProfile ?? ""));
   const launcherName = "directory.midnightcity.controllerlite.desktop";

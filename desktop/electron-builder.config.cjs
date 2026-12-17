@@ -133,6 +133,8 @@ module.exports = {
     recommends: [],
     // electron-builder's script, with the sandbox test run as an ordinary user (see the file).
     afterInstall: "build/linux/after-install.sh",
+    // And its counterpart, which also takes away the link left for 0.1.8 and earlier.
+    afterRemove: "build/linux/after-remove.sh",
   },
   toolsets: {
     // The static AppImage runtime: no libfuse2 needed on the user's system.
