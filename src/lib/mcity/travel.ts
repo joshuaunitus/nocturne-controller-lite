@@ -3,7 +3,7 @@ import "server-only";
 import { getAreas, getContext, getNavigationOptions, getStaticWorld, type WorldGeometry } from "./client";
 import { noteManualAction } from "./automation";
 import { submitAction, type ActionOutcome } from "./control";
-import { districtOf, outside, wayIn } from "./places";
+import { districtOf, outside, overBorder, wayIn } from "./places";
 import { shared } from "./shared";
 import type { GameContent, NavigationOptionsResponse, Position } from "./types";
 
@@ -224,10 +224,26 @@ const steps = (a: { x: number; y: number }, b: { x: number; y: number }) => Math
 const HOP_STEPS = 4;
 
 /**
+ * Whether the walk to a place in the next district, over the border between
+ * them, is no longer than district travel to it. False when they share no
+ * border: a door may have a train behind it, and the walk there is not
+ * reckoned here. An agent was a few steps from Central's obstacles, at Bison
+ * Valley's east edge, when travel took it to Central's far corner
+ * (2026-12-16).
+ */
+export function walkOverIsShorter(world: WorldGeometry, from: Position, to: Position): boolean {
+  const a = outside(world, from);
+  const b = outside(world, to);
+  const entry = b && world.spaces.get(b.spaceId)?.entry;
+  if (!a || !b || !entry) return false;
+  return overBorder(world, a, b) <= HOP_STEPS + steps(entry, b);
+}
+
+/**
  * Whether district travel is the quicker way between two places in
  * different districts. Travel lands at the district's entry; the game walks,
- * through a door between the two when there is one, and the long way round
- * when there is not. An agent out west in Central walked to the Construction
+ * through a door or over the border between the two when there is one, and
+ * the long way round when there is not. An agent out west in Central walked to the Construction
  * Yard's gate in the middle of it for every Cinder Salvage Kit, when travel
  * lands it beside the bench. But an agent working by that gate would land
  * at Central's entry, at the far corner, coming back. False within one
@@ -239,7 +255,7 @@ export function travelBeatsWalking(world: WorldGeometry, from: Position, to: Pos
   if (!a || !b || a.spaceId === b.spaceId) return false;
   const entry = world.spaces.get(b.spaceId)?.entry;
   if (!entry) return false;
-  let byDoor = Infinity;
+  let onFoot = overBorder(world, a, b);
   for (const door of world.teleportsBySpace.get(a.spaceId) ?? []) {
     if (door.targetSpaceId !== b.spaceId) continue;
     const landing = (world.teleportsBySpace.get(b.spaceId) ?? []).find((t) => t.id === door.targetTpId)?.arrival;
@@ -248,7 +264,7 @@ export function travelBeatsWalking(world: WorldGeometry, from: Position, to: Pos
       x: Math.min(Math.max(a.x, door.bounds.minX), door.bounds.maxX),
       y: Math.min(Math.max(a.y, door.bounds.minY), door.bounds.maxY),
     };
-    byDoor = Math.min(byDoor, steps(a, step) + steps(landing, b));
+    onFoot = Math.min(onFoot, steps(a, step) + steps(landing, b));
   }
-  return HOP_STEPS + steps(entry, b) < byDoor;
+  return HOP_STEPS + steps(entry, b) < onFoot;
 }

@@ -25,6 +25,7 @@ import {
   setAutomation,
   releaseByHand,
   toBench,
+  toNodes,
   type RuleConfig,
 } from "@/lib/mcity/automation";
 import {
@@ -255,6 +256,11 @@ export async function POST(
       if (action.kind === "craft" && typeof action.recipeId === "string" && !heldAction(agentId, "travel_to_district")) {
         const away = await toBench(agentId, action.recipeId, { rule: "system", then: action });
         if (away) return NextResponse.json({ status: "pending", detail: `Off to ${away} by district travel, then crafting.` });
+      }
+      // A gather whose nodes are all in another district, the same.
+      if (action.kind === "gather" && !heldAction(agentId, "travel_to_district")) {
+        const away = await toNodes(agentId, action).catch(() => null);
+        if (away) return NextResponse.json({ status: "pending", detail: `Off to ${away} by district travel, then starting there.` });
       }
       return NextResponse.json(await submitAction(agentId, action, { confirm: body.confirm !== false, byHand: true }));
     }

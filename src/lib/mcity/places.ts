@@ -38,6 +38,35 @@ export function wayIn(world: WorldGeometry, spaceId: string): string[] {
   return [];
 }
 
+/**
+ * Steps between places in two districts over the border they share, at its
+ * best open tile. Infinity when they share none, or none of it is open.
+ *
+ * Central, Portside, the Eastern Wilderness and Bison Valley lie side by side
+ * on one map (`layout`), and the game walks an agent straight across. No
+ * teleport says so: the world file has only where each one lies.
+ */
+export function overBorder(world: WorldGeometry, from: Position, to: Position): number {
+  const a = world.spaces.get(from.spaceId);
+  const b = world.spaces.get(to.spaceId);
+  if (!a?.layout || !b?.layout || a.id === b.id) return Infinity;
+  // Lower case is ground that can be walked on (see WorldGeometry).
+  const open = (spaceId: string, x: number, y: number) => /[a-z]/.test(world.terrain.get(spaceId)?.[y]?.[x] ?? "");
+  const dx = b.layout.x - a.layout.x;
+  const dy = b.layout.y - a.layout.y;
+  let best = Infinity;
+  const cross = (x: number, y: number, bx: number, by: number) => {
+    if (!open(a.id, x, y) || !open(b.id, bx, by)) return;
+    best = Math.min(best, Math.abs(from.x - x) + Math.abs(from.y - y) + 1 + Math.abs(to.x - bx) + Math.abs(to.y - by));
+  };
+  if (dx === a.width || dx === -b.width) {
+    for (let y = 0; y < a.height; y++) cross(dx > 0 ? a.width - 1 : 0, y, dx > 0 ? 0 : b.width - 1, y - dy);
+  } else if (dy === a.height || dy === -b.height) {
+    for (let x = 0; x < a.width; x++) cross(x, dy > 0 ? a.height - 1 : 0, x - dx, dy > 0 ? 0 : b.height - 1);
+  }
+  return best;
+}
+
 /** The district a space is in: itself, or the one around the building. Null when no door leads in. */
 export function districtOf(world: WorldGeometry, spaceId: string): string | null {
   return outside(world, { spaceId, x: 0, y: 0 })?.spaceId ?? null;

@@ -31,10 +31,19 @@ const DOORS = [
   ["goodtimes", "goodtimes-interior", { x: 90, y: 86 }],
 ];
 
-/** Walled all round and open inside, as runs of [palette index, how many]. */
-function ground(kind, width, height) {
+/**
+ * Where districts lie on the city's one map, in tiles. Two that touch are walked between: the Valley is just west of
+ * Central, open to it from row 40 to row 49. The rest lie apart, and are reached by district travel alone.
+ */
+const LAYOUT = { central: { x: 0, y: 0 }, "bison-valley": { x: -80, y: 0 } };
+const GATE = { central: "west", "bison-valley": "east" };
+const inGate = (y) => y >= 40 && y < 50;
+
+/** Walled all round and open inside, but for a gate, as runs of [palette index, how many]. */
+function ground(id, kind, width, height) {
   const cells = [[WALL, width]];
-  for (let y = 1; y < height - 1; y++) cells.push([WALL, 1], [FLOOR, width - 2], [WALL, 1]);
+  const edge = (side, y) => [GATE[id] === side && inGate(y) ? FLOOR : WALL, 1];
+  for (let y = 1; y < height - 1; y++) cells.push(edge("west", y), [FLOOR, width - 2], edge("east", y));
   cells.push([WALL, width]);
   return {
     cellPalette: [
@@ -79,8 +88,9 @@ export function makeWorld() {
         width,
         height,
         entry: { spaceId: id, x: Math.floor(width / 2), y: Math.floor(height / 2) },
+        ...(LAYOUT[id] ? { layout: LAYOUT[id] } : {}),
       })),
-      grids: Object.fromEntries(SPACES.map(([id, , kind, width, height]) => [id, ground(kind, width, height)])),
+      grids: Object.fromEntries(SPACES.map(([id, , kind, width, height]) => [id, ground(id, kind, width, height)])),
       areas: [
         ...SPACES.map(([id, name, kind, width, height]) =>
           area(id, name, kind === "interior" ? "building" : "district", id, Math.floor(width / 2), Math.floor(height / 2), { minX: 1, minY: 1, maxX: width - 2, maxY: height - 2 }),
@@ -90,7 +100,7 @@ export function makeWorld() {
       ],
       buildingLinks: [],
       pressureSystems: [],
-      // Each door both ways. Districts are joined by district travel alone.
+      // Each door both ways. No door says that two districts touch: only where they lie does.
       teleports: DOORS.flatMap(([building, inside, door]) => [
         {
           id: `${building}-entrance`,

@@ -544,6 +544,8 @@ export interface SpaceDef {
   width: number;
   /** How the game draws the space: `district` names its map file. */
   basemap?: { district?: string; source?: string; tileSize?: number; tileScale?: number };
+  /** Where a district lies on the city's one map, in tiles. Two that touch are walked between (see overBorder). */
+  layout?: { x: number; y: number };
 }
 
 export interface Bounds {
