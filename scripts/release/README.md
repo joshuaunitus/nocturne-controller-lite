@@ -34,6 +34,12 @@ npm run release:rollback -- 0.1.1 --confirm            # puts an earlier manifes
   commit — so no `.env`, `.data`, uncommitted change or old installer can get
   in — and both installers carry that same server, checked by a hash of its
   content after every move.
+- **The packaging tools** (`desktop/package.json`) never ship: the app carries
+  none of electron-builder's packages. Its `overrides` swap old copies that
+  electron-builder 26 still asks for (`tar`, `minimatch`, `semver`) for ones
+  with their security fixes. Drop them when a stable electron-builder 27 is
+  out. After changing any of it, run `npm run release:build -- --test` and the
+  checks on what it makes.
 - **`release:check`** stops a release on any failed gate:
   - names and sizes: each file under 250 MiB, and at most 25% larger than the
     same kind of file now live;
