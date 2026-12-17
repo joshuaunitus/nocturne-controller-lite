@@ -2,6 +2,10 @@
 
 What changed in each release of Controller Lite. The newest is first; its notes are what the download page shows.
 
+## 0.1.9 — 2026-12-17
+
+Controller Lite is now Nocturne Controller Lite: the same app under a new name, with your keys, switches and logs kept. Its source code is public at github.com/joshuaunitus/nocturne-controller-lite. New: a Directory of everyone in the city, with every leaderboard from first place to last, and a Rankings panel on the Progress tab; on Windows, your API keys are saved encrypted, for your Windows account alone. Changed: Release also drops an agent's craft queue, so nothing takes the agent back. Fixes: when the game lets go of every agent at once, the app waits and then carries on where each one was; a gather you send to another district goes by district travel instead of on foot. If you go back to 0.1.8 after this, you will need to add your keys again.
+
 ## 0.1.8 — 2026-12-15
 
 New: a live Trade tab, where offers appear and close as it happens; the ledger says how your public offers ended; a Rewards tab in the recipe book, for what only quests give; links into the recipe book from quests, the Inventory tab and the Trade Hall. Changed: every craft goes through the craft queue, which shows a long batch as it goes, and the Progress tab has a new layout. Fixes: trades no longer listed as crafts in the item log, accepted offers confirmed by their own terms, and gear an agent is wearing counted against its carry limit when crafting.
