@@ -92,7 +92,11 @@ export function makeAgent(over = {}) {
 
 export async function createFakeGame({ port = 0 } = {}) {
   const started = Date.now();
-  const tick = () => Math.floor((Date.now() - started) / 500);
+  // Two ticks a second. The world is one thing for the whole of a tick, so whatever an action changes is seen from the
+  // next: Lite rightly takes a second read of the same tick for the same news.
+  let reached = 0;
+  const tick = () => Math.max(reached, Math.floor((Date.now() - started) / 500));
+  const nextTick = () => (reached = tick() + 1);
   const state = {
     /** API key -> the agent ids it claims. */
     keys: new Map(),
@@ -601,6 +605,7 @@ export async function createFakeGame({ port = 0 } = {}) {
       const refused = locked ? LOCKED_REASON : scripted ?? null;
       if (scripted) state.refuseNext.delete(action.kind);
       state.actions.push({ agentId, action, token: bearer(req), atMs: Date.now(), refused });
+      nextTick();
       if (refused) event(agentId, { kind: "action_failed", actionKind: action.kind, reason: refused });
       else if (!state.noEffect.has(action.kind)) apply(a, action);
       // Whatever else happens in the world meanwhile (a test's: a job's pull landing, a transfer arriving).
