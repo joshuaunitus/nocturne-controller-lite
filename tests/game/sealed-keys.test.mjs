@@ -52,8 +52,19 @@ const arm = async (lite, id) => {
   const r = await lite.post(`/api/control/${id}`, { op: "arm" });
   assert.equal(r.status, 200, r.text);
 };
-/** Every file in the data folder, looked through for a secret. */
-const holding = (secret) => readdirSync(dataDir, { recursive: true }).filter((f) => statSync(file(f)).isFile() && readFileSync(file(f)).includes(secret));
+/**
+ * Every file in the data folder, looked through for a secret. One the server renames away between the listing and
+ * the look (a save's .tmp, on GitHub's runner 2026-12-17) is passed over: what it became is in the next look.
+ */
+const holding = (secret) =>
+  readdirSync(dataDir, { recursive: true }).filter((f) => {
+    try {
+      return statSync(file(f)).isFile() && readFileSync(file(f)).includes(secret);
+    } catch (err) {
+      if (err?.code === "ENOENT") return false;
+      throw err;
+    }
+  });
 
 /** Looked at once the file has been sealed: it is done as the server starts, beside the first reads. */
 const onceSealed = async (lite) => {
