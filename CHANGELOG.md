@@ -2,6 +2,10 @@
 
 What changed in each release of Controller Lite. The newest is first; its notes are what the download page shows.
 
+## 0.1.10 — 2026-12-18
+
+Fixes: the game's refusals are now caught even when they show for only half a second, so a refused action says why straight away; a crystal send that can't be confirmed is held for five minutes rather than sent again, and the ledger says it may have gone through; when another copy of the app keeps taking the same agent, this one lets go and says why instead of fighting over it; Sell never sells healing items, and sells food only beyond what is kept for eating. Changed: Keep salves and Keep a tool leave 100 crystal alone (set it on the Setup tab) and buy salves at most four times a day; the password sign-in, for those who run Lite as a server, slows down guessing and asks for at least 8 characters; the Keys page says how your keys are kept on your system.
+
 ## 0.1.9 — 2026-12-17
 
 Controller Lite is now Nocturne Controller Lite: the same app under a new name, with your keys, switches and logs kept. Its source code is public at github.com/joshuaunitus/nocturne-controller-lite. New: a Directory of everyone in the city, with every leaderboard from first place to last, and a Rankings panel on the Progress tab; on Windows, your API keys are saved encrypted, for your Windows account alone. Changed: Release also drops an agent's craft queue, so nothing takes the agent back. Fixes: when the game lets go of every agent at once, the app waits and then carries on where each one was; a gather you send to another district goes by district travel instead of on foot. If you go back to 0.1.8 after this, you will need to add your keys again.
