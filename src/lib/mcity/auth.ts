@@ -71,6 +71,21 @@ async function write(next: AuthFile): Promise<void> {
   await writeAtomic(FILE, JSON.stringify(next, null, 2));
 }
 
+/** The fewest characters a password may have, whether set in the browser or as MCITY_AUTH_PASSWORD. */
+export const MIN_PASSWORD = 8;
+
+/**
+ * Why MCITY_AUTH_PASSWORD cannot be used, or null. One shorter than the browser allows was taken until 2026-12-17
+ * (a peer review signed in with three letters). It is not taken now, and nobody can sign in until it is longer:
+ * the server stays closed rather than open behind a guessable password.
+ */
+export function envPasswordProblem(): string | null {
+  const env = process.env.MCITY_AUTH_PASSWORD;
+  return env && env.length < MIN_PASSWORD
+    ? `MCITY_AUTH_PASSWORD is shorter than ${MIN_PASSWORD} characters, so it is not accepted. Set a longer one and restart Lite.`
+    : null;
+}
+
 export async function isPasswordSet(): Promise<boolean> {
   if (process.env.MCITY_AUTH_PASSWORD) return true;
   return (await read()).passwordHash !== null;
@@ -90,6 +105,7 @@ export async function setPassword(plain: string): Promise<void> {
 export async function verifyPassword(plain: string): Promise<boolean> {
   const envPassword = process.env.MCITY_AUTH_PASSWORD;
   if (envPassword) {
+    if (envPasswordProblem()) return false;
     const a = Buffer.from(plain);
     const b = Buffer.from(envPassword);
     return a.length === b.length && timingSafeEqual(a, b);

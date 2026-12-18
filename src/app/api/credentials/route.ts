@@ -28,7 +28,9 @@ export async function GET() {
         ),
       })),
     );
-    return NextResponse.json({ keys: named, sealed: keysAreSealed() });
+    // How the key file is kept, for the page to say so (a peer review, 2026-12-17: it said only "on this machine"):
+    // sealed in the Windows app; elsewhere plain text, owner-only (0600) wherever files have modes, which Windows has not.
+    return NextResponse.json({ keys: named, sealed: keysAreSealed(), ownerOnly: process.platform !== "win32" });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Could not read the key store" },

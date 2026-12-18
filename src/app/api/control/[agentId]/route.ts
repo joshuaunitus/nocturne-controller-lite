@@ -286,6 +286,8 @@ export async function POST(
         }
         // How many to keep in stock, for keep-food and keep-salves.
         if (typeof change.amount === "number") entry.amount = Math.min(500, Math.max(1, Math.round(change.amount)));
+        // Crystal the buying switches leave alone (keep salves, keep a tool).
+        if (typeof change.floor === "number") entry.floor = Math.min(1_000_000, Math.max(0, Math.round(change.floor)));
         // What a switch is aimed at: a gathering switch's sources, or the tools
         // the keep-a-tool switch keeps. An empty string clears it rather than
         // being stored.

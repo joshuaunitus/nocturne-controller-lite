@@ -168,6 +168,11 @@ export interface RuleConfig {
   /** How many to keep in stock, for the keep-food and keep-salves switches: restock up to this. */
   amount?: number;
   /**
+   * Crystal the keep-salves and keep-a-tool switches leave alone: they buy only with what is carried over it
+   * (CRYSTAL_KEPT when absent). Saved on both, from the one line on the Setup tab.
+   */
+  floor?: number;
+  /**
    * Where a job switch works: "" or absent for wherever the agent is (the
    * game's nearest free node), "quietest" for the zone with the most free
    * nodes, or a space id — the Copper Bison Miners Cave — for that zone.
@@ -2336,7 +2341,9 @@ async function keepTools(
       // its own and the switches stand aside until it is back.
       const offer = (await toolOffers(world, progression.agent.position)).get(toolId);
       const level = progression.skills[def.tool.skill]?.level ?? 0;
-      const purse = inventory.inventory.crystal ?? 0;
+      // Only what is over the crystal kept is spent (CRYSTAL_KEPT).
+      const kept = keptCrystal(config.tools);
+      const purse = Math.max(0, (inventory.inventory.crystal ?? 0) - kept);
       if (offer && level >= def.tool.requiredLevel && purse >= offer.quantity) {
         // A train holds the way: on with the work until its last call, and
         // this tool is not looked at again until then.
@@ -2367,7 +2374,7 @@ async function keepTools(
         `No ${def.name} in the bag, and one cannot be made: ${why}${
           offer
             ? purse < offer.quantity
-              ? ` — and ${offer.quantity} crystal to buy one is more than is carried`
+              ? ` — and ${offer.quantity} crystal to buy one is more than the ${purse} carried over the ${kept} kept`
               : ""
             : " — and no merchant sells it"
         }.`,
@@ -3228,6 +3235,18 @@ async function keepFood(
 const salveCrafts = shared("automation-salve-crafts", () => new Map<string, { name: string; before: number; sentAtMs: number; resume: boolean }>());
 const salveLater = shared("automation-salve-later", () => new Map<string, number>());
 const SALVE_RETRY_MS = 15 * 60_000;
+
+/**
+ * Crystal the buying switches leave alone, unless set otherwise. Keep salves bought as long as the purse covered the
+ * price: a peer review (2026-12-17) watched 1,000 crystal go on 40 salves in one buy, and nothing was left. Keep a
+ * tool had a brake on how often, and none on how much either.
+ */
+export const CRYSTAL_KEPT = 100;
+const keptCrystal = (rule: RuleConfig) => Math.max(0, Math.round(rule.floor ?? CRYSTAL_KEPT));
+/** And at most this many buying trips for salves in a day, each making up to the stock set. */
+const SALVE_BUYS_A_DAY = 4;
+const DAY_MS = 24 * 3_600_000;
+const salveBuys = shared("automation-salve-buys", () => new Map<string, number[]>());
 /** Long enough to walk to a bench and make a handful. */
 const SALVE_CRAFT_MAX_MS = 5 * 60_000;
 
@@ -3336,8 +3355,25 @@ async function keepSalves(
   }
 
   // Bought: of those asking about the least for one, from the soonest reached.
+  const bought = (salveBuys.get(agentId) ?? []).filter((at) => Date.now() - at < DAY_MS);
+  salveBuys.set(agentId, bought);
+  if (bought.length >= SALVE_BUYS_A_DAY) {
+    const next = bought[0] + DAY_MS;
+    salveLater.set(agentId, next);
+    const at = new Date(next).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    record(
+      agentId,
+      "salves",
+      "note",
+      `Down to ${carried} healing items and none can be crafted, but salves were bought ${SALVE_BUYS_A_DAY} times in the last day, the most a day. Not again until ${at}.`,
+    );
+    return false;
+  }
   const { merchants } = await getMerchants().catch(() => ({ merchants: [] as Awaited<ReturnType<typeof getMerchants>>["merchants"] }));
-  const purse = inventory.inventory.crystal ?? 0;
+  const carriedCrystal = inventory.inventory.crystal ?? 0;
+  const kept = keptCrystal(config.salves);
+  // Only what is over the crystal kept is spent.
+  const purse = Math.max(0, carriedCrystal - kept);
   const offer = bestSeller(
     merchants.filter((m) => m.offer.acceptsItemId === "crystal" && heals.has(m.offer.paysItemId) && m.offer.paysQuantity > 0 && purse >= m.offer.acceptsQuantity),
     (m) => m.offer.acceptsQuantity / m.offer.paysQuantity,
@@ -3346,13 +3382,14 @@ async function keepSalves(
   );
   if (!offer) {
     salveLater.set(agentId, Date.now() + SALVE_RETRY_MS);
-    record(agentId, "salves", "note", `Down to ${carried} healing items: none can be crafted now, and no seller is affordable with ${purse} crystal.`);
+    record(agentId, "salves", "note", `Down to ${carried} healing items: none can be crafted now, and no seller is affordable with the ${purse} crystal over the ${kept} kept (${carriedCrystal} carried).`);
     return false;
   }
   const batches = Math.max(1, Math.min(Math.ceil(need / offer.offer.paysQuantity), Math.floor(purse / offer.offer.acceptsQuantity)));
   const crystal = batches * offer.offer.acceptsQuantity;
   const count = batches * offer.offer.paysQuantity;
   const name = index.items.get(offer.offer.paysItemId)?.name ?? offer.offer.paysItemId;
+  salveBuys.set(agentId, [...bought, Date.now()]);
   void toolTrip(agentId, {
     toolId: offer.offer.paysItemId,
     name,

@@ -100,7 +100,7 @@ const GROUPS: { name: string; triggers: Trigger[] }[] = [
       {
         key: "salves",
         name: "Keep salves",
-        hint: "Below this many healing items carried, makes up to the second number: crafted when this agent can make one, bought from the cheapest seller when it cannot.",
+        hint: "Below this many healing items carried, makes up to the second number: crafted when this agent can make one, bought from the cheapest seller when it cannot, with only the crystal over the amount kept (below the switches), and on at most four buying trips a day.",
         fires: "below",
         reading: (s) => (s.stock ? { value: s.stock.salves, words: `${s.stock.salves.toLocaleString()} carried` } : null),
         scale: "count",
@@ -274,6 +274,8 @@ export function SetupTab({
           ))}
         </div>
 
+        <CrystalKept snap={snap} onSave={save} readOnly={readOnly} />
+
         <section aria-label="Job" className="mt-5 border-t border-rule/50 pt-4">
           <JobPicker snap={snap} zones={zones} here={here} onSave={save} readOnly={readOnly} />
         </section>
@@ -285,6 +287,50 @@ export function SetupTab({
         on an event lock, lost control or the agent leaving the world · a few actions a minute at most.
       </p>
     </Panel>
+  );
+}
+
+/** automation.ts CRYSTAL_KEPT: what the buying switches keep when it has not been set. */
+const CRYSTAL_KEPT = 100;
+
+/**
+ * The crystal Keep salves and Keep a tool leave alone: one number for both, saved on both. They bought as long as
+ * the purse covered the price until 2026-12-17, and a peer review watched 1,000 crystal go on salves in one buy.
+ */
+function CrystalKept({
+  snap,
+  onSave,
+  readOnly,
+}: {
+  snap: AgentSnapshot;
+  onSave: (rule: RuleKey, patch: Record<string, unknown>) => Promise<boolean>;
+  readOnly: boolean;
+}) {
+  const saved = snap.automation.salves.floor ?? CRYSTAL_KEPT;
+  // Shown from the moment it is typed until the snapshot after the save has it.
+  const [sent, setSent] = useState<number | null>(null);
+  const commit = async (value: number) => {
+    setSent(value);
+    await onSave("salves", { floor: value });
+    await onSave("tools", { floor: value });
+    setSent(null);
+  };
+  return (
+    <p className="mt-3 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] text-ink-soft">
+      <span>Keep salves and Keep a tool buy only with the crystal over</span>
+      <NumberBox
+        value={sent ?? saved}
+        min={0}
+        max={1_000_000}
+        wide
+        label="Crystal Keep salves and Keep a tool leave alone"
+        disabled={readOnly}
+        lit={false}
+        onDraft={() => undefined}
+        onCommit={(v) => void commit(v)}
+      />
+      <span>carried, and salves on at most four trips a day.</span>
+    </p>
   );
 }
 
@@ -459,6 +505,7 @@ function NumberBox({
   label,
   disabled,
   lit,
+  wide = false,
   onDraft,
   onCommit,
 }: {
@@ -467,6 +514,8 @@ function NumberBox({
   max: number;
   label: string;
   disabled: boolean;
+  /** Room for a crystal amount, where the others hold three digits. */
+  wide?: boolean;
   /** Its handle is being moved: lit with it. */
   lit: boolean;
   /** A number as it is typed, or null while the box holds none: the handle follows. */
@@ -516,7 +565,7 @@ function NumberBox({
           e.currentTarget.blur();
         }
       }}
-      className={`h-7 w-12 rounded border bg-paper px-1 text-center font-mono text-[13.5px] tabular-nums text-ink [appearance:textfield] focus:border-forest focus:outline-none disabled:opacity-50 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none ${
+      className={`h-7 ${wide ? "w-20" : "w-12"} rounded border bg-paper px-1 text-center font-mono text-[13.5px] tabular-nums text-ink [appearance:textfield] focus:border-forest focus:outline-none disabled:opacity-50 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none ${
         lit ? "border-forest" : "border-rule"
       }`}
     />

@@ -73,7 +73,8 @@ Left out on purpose:
 
 ### Desktop app (Windows and Linux)
 
-The easy way: an installer, no Node or terminal needed. Everything is at
+The easy way: an installer, no Node or terminal needed. (On a Mac there is no
+app yet: see [Local](#local), below.) Everything is at
 <https://midnightcity.directory/download> (or build it yourself: see
 [Building the desktop app](#building-the-desktop-app)). Up to 0.1.8 it was called
 Midnight City Controller Lite, and those files carry that name.
@@ -151,12 +152,31 @@ before starting: **two controllers must never drive the same agents** (see
 
 ### Local
 
-Needs Node.js 22.13 or later.
+From a terminal, on Windows, Linux or a Mac. It needs Node.js 22.13 or later:
+the LTS installer from <https://nodejs.org>, or your package manager. Check
+with `node --version`.
+
+Get the code, with git:
+
+```bash
+git clone https://github.com/joshuaunitus/nocturne-controller-lite.git
+cd nocturne-controller-lite
+```
+
+or with **Code → Download ZIP** on GitHub: unzip it, and `cd` into the folder
+in a terminal (on a Mac, Terminal is in Applications → Utilities). Then:
 
 ```bash
 npm install
 npm run dev
 ```
+
+It runs only while that terminal is open and the computer is awake. Closing
+the terminal stops it until it is started again; the computer going to sleep (a
+Mac or a laptop with its lid shut) pauses it until it wakes. Either way the
+switches carry on where they were. On a Mac, `caffeinate -i npm run dev` keeps it from sleeping while
+Lite runs (a lid shut on battery still puts it to sleep). For an agent that
+keeps going while your own computer sleeps, see Docker, below.
 
 Open <http://127.0.0.1:3002>. The server listens on `127.0.0.1` only, so
 nothing else on your network can reach it, and on its own machine it runs
@@ -171,7 +191,8 @@ on the same port.
 ### Docker
 
 For an always-on host — a home server, a NAS, a small VPS — so automation
-keeps going while your own machine sleeps.
+keeps going while your own computer sleeps. On that same computer, Docker
+sleeps with it.
 
 ```bash
 docker compose up -d --build
@@ -252,6 +273,10 @@ cookies (`HttpOnly`, `SameSite=Strict`, `Secure` over HTTPS) that last 30 days
 and survive restarts. Setting the
 password signs out every session opened before it. After signing in, the page
 goes back only to an address on this server, however the link was written.
+Guessing is slowed: a wrong password is answered a second late, and the server
+lets through 20 tries from one address in 15 minutes, and 200 from all
+addresses together (an address can be made up); a right one clears its
+address's count.
 There is no recovery and no screen to change it: delete `.data/auth.json` to
 start again.
 
@@ -323,7 +348,7 @@ its own folder.
 |---|---|
 | `MCITY_API_TOKENS` | Comma-separated API tokens. Used alongside keys added in the browser, and shown on the keys screen, but removable only here. |
 | `MCITY_API_TOKEN` | A single token; the same as above. |
-| `MCITY_AUTH_PASSWORD` | Sets the password without the browser — useful when exposing a container. Takes the place of any password set in the browser. |
+| `MCITY_AUTH_PASSWORD` | Sets the password without the browser — useful when exposing a container. Takes the place of any password set in the browser. At least eight characters: a shorter one is refused, and nobody can sign in until it is longer. |
 | `MCITY_NETWORK_FACING` | Set to `1` on anything that listens beyond `127.0.0.1`. Requires a password always. The Docker image sets it. |
 | `MCITY_OBSERVER_URL` | The game's observer API. Defaults to `https://midnight.city/observer`. |
 | `MCITY_DATA_DIR` | Where the operator state lives (below), as an absolute path. Defaults to `.data` in this folder. The desktop app sets it to `%LOCALAPPDATA%\Midnight City Controller Lite\data` on Windows and `~/.local/share/Midnight City Controller Lite/data` on Linux. |
@@ -618,7 +643,12 @@ weight; starting a job clears the idleness.
   whatever was carried to that list, and a meal it takes removes what it ate
   (kept in `.data/meals.json`).
 - **Keep salves** — when healing items run low, crafts them if the agent can
-  make one, and buys from the cheapest seller when it cannot.
+  make one, and buys from the cheapest seller when it cannot, on at most four
+  buying trips a day.
+
+Keep salves and Keep a tool buy only with the crystal carried over an amount
+they leave alone: 100 unless set otherwise, on the Setup tab under the
+switches.
 
 The job switches — work and the eight gathering switches — are one setting
 wearing nine switches: an agent has one pair of hands, so turning one on turns

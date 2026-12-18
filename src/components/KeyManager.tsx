@@ -46,6 +46,8 @@ export function KeyManager() {
   const [keys, setKeys] = useState<KeyRow[] | null>(null);
   /** Whether keys are kept encrypted for this Windows account (the desktop app on Windows). */
   const [sealed, setSealed] = useState(false);
+  /** Elsewhere, whether the plain-text file is readable by the account Lite runs as alone (not on Windows). */
+  const [ownerOnly, setOwnerOnly] = useState(false);
   const [token, setToken] = useState("");
   const [label, setLabel] = useState("");
   const [reveal, setReveal] = useState(false);
@@ -58,10 +60,11 @@ export function KeyManager() {
   const load = useCallback(async () => {
     try {
       const res = await fetch("/api/credentials", { cache: "no-store" });
-      const body = (await res.json()) as { keys?: KeyRow[]; sealed?: boolean; error?: string };
+      const body = (await res.json()) as { keys?: KeyRow[]; sealed?: boolean; ownerOnly?: boolean; error?: string };
       if (!res.ok) throw new Error(body.error ?? "Could not read the key store");
       setKeys(body.keys ?? []);
       setSealed(body.sealed === true);
+      setOwnerOnly(body.ownerOnly === true);
     } catch (err) {
       setKeys([]);
       setNote({ bad: true, text: err instanceof Error ? err.message : "Could not read the keys" });
@@ -273,8 +276,13 @@ export function KeyManager() {
 
           <p className="text-[11px] italic text-ink-soft">
             One token covers a whole account, so a key is added once however many agents it
-            controls. It is stored on this machine{sealed ? ", encrypted so that only your Windows account can open it" : ""}, never
-            sent to the browser again, and never leaves this server except as a header to the game itself.
+            controls. It is stored on this machine,{" "}
+            {sealed
+              ? "encrypted so that only your Windows account can open it"
+              : ownerOnly
+                ? "as plain text in Lite's data folder, readable only by the account Lite runs as"
+                : "as plain text in Lite's data folder, which anyone who can open that folder can read (the Windows app encrypts it)"}
+            ; it is never sent to the browser again, and never leaves this server except as a header to the game itself.
           </p>
         </div>
       </Panel>

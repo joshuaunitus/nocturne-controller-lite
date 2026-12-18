@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
 
 import {
+  MIN_PASSWORD,
   SESSION_COOKIE,
+  envPasswordProblem,
   isPasswordSet,
   issueSession,
   setPassword,
   verifyPassword,
 } from "@/lib/mcity/auth";
+import { addressOf, admitSignIn } from "@/lib/mcity/sign-in-limits";
 
 /**
  * Signing in, signing out, and setting the password in the first place.
@@ -18,7 +21,9 @@ import {
 
 export const dynamic = "force-dynamic";
 
-const TOO_SHORT = 8;
+const TOO_SHORT = MIN_PASSWORD;
+/** A wrong password is answered this much late (sign-in-limits.ts counts the tries themselves). */
+const WRONG_ANSWER_MS = 1_000;
 
 function isHttps(req: Request): boolean {
   const forwarded = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
@@ -50,8 +55,23 @@ export async function POST(req: Request) {
       );
     }
     await setPassword(password);
-  } else if (!(await verifyPassword(password))) {
-    return NextResponse.json({ error: "That is not the password." }, { status: 401 });
+  } else {
+    const problem = envPasswordProblem();
+    if (problem) return NextResponse.json({ error: problem }, { status: 403 });
+    const turn = admitSignIn(addressOf(req));
+    if (!turn.ok) {
+      const minutes = Math.ceil(turn.waitMs / 60_000);
+      return NextResponse.json(
+        { error: `Too many tries at the password. Wait ${minutes} min, then try again.` },
+        { status: 429, headers: { "retry-after": String(Math.ceil(turn.waitMs / 1000)) } },
+      );
+    }
+    const right = await verifyPassword(password);
+    turn.done(right);
+    if (!right) {
+      await new Promise((r) => setTimeout(r, WRONG_ANSWER_MS));
+      return NextResponse.json({ error: "That is not the password." }, { status: 401 });
+    }
   }
 
   const session = await issueSession();
