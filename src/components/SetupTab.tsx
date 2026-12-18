@@ -155,7 +155,7 @@ const GROUPS: { name: string; triggers: Trigger[] }[] = [
       {
         key: "sell",
         name: "Sell",
-        hint: "Once the load slows work below this speed, sells the heaviest thing carried — what crafting cannot use.",
+        hint: "Once the load slows work below this speed, sells the heaviest thing carried, or when nobody buys it, the next biggest pile. Never anything that heals, and food only when it is the heaviest, keeping what Keep food or Eat needs.",
         fires: "below",
         reading: (s) => ({ value: s.load.workSpeedPercent, words: `speed ${s.load.workSpeedPercent}%` }),
         scale: "share",

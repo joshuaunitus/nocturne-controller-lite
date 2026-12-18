@@ -3,7 +3,7 @@ import "server-only";
 import { readFile } from "node:fs/promises";
 
 import { resolveAgentName } from "./agent-names";
-import { getRecentEvents, getStaticWorld } from "./client";
+import { getStaticWorld } from "./client";
 import {
   CONDUCT,
   decide,
@@ -22,7 +22,7 @@ import {
   type SentOrder,
   type Sighting,
 } from "./conductor";
-import { submitAction } from "./control";
+import { lookAtEvents, markEvents, nextLookMs, submitAction } from "./control";
 import { HELD_TEXT, lockedLastSeen } from "./event-lock";
 import { cueHoldOf, dropCueHold, holdForCue } from "./cue-holds";
 import { cueLine, nextAt, pathKey, pathName, type Cue, type CueThen } from "./cues";
@@ -769,42 +769,48 @@ function fire(run: Run, order: PlannedOrder): void {
   watchRefusals(run);
 }
 
-/** The refusals each run has counted, by event id: each counts once, whichever order it was for. */
-const refusalsSeen = shared("stage-refusals-seen", () => new Map<string, Set<string>>());
-const refusalWatch = shared("stage-refusal-watch", () => new Set<string>());
+/** Each run's watch on its agent's events: until when it keeps looking, a few seconds past the latest order. */
+const refusalWatch = shared("stage-refusal-watch", () => new Map<string, { untilMs: number }>());
+const WATCH_PAST_ORDER_MS = 4_000;
 
 /**
- * The game's refusals of a run's walks, from the agent's event log, a look a couple of seconds after an order
- * (one at a time per run). Sent unconfirmed, a refused order only ever looked lost, and the run sent it again
- * forever (before 2026-12-01). A refusal names no order, so it is counted against the run, not one order:
- * three end it, with the game's reason.
+ * The game's refusals of a run's walks, from the agent's event log. Sent unconfirmed, a refused order only ever
+ * looked lost, and the run sent it again forever (before 2026-12-01). The game keeps a refusal for about half a
+ * second, so the events are looked at four or five times a second while orders go and for a few seconds after
+ * (nextLookMs); one look 2.5 s after an order, as before 2026-12-17, saw almost none. Lines from before the run's
+ * watch began are told apart by the game's tick, never this PC's clock. A refusal names no order, so it is counted
+ * against the run, not one order: three end it, with the game's reason.
  */
 function watchRefusals(run: Run): void {
-  if (refusalWatch.has(run.id)) return;
-  refusalWatch.add(run.id);
-  setTimeout(() => {
-    void (async () => {
-      try {
-        if (run.endedAtMs !== null) return;
-        const seenHere = refusalsSeen.get(run.id) ?? new Set<string>();
-        refusalsSeen.set(run.id, seenHere);
-        const events = await getRecentEvents(run.agentId, 25).catch(() => null);
-        for (const e of events?.recentEvents ?? []) {
+  const watch = refusalWatch.get(run.id);
+  const untilMs = Date.now() + WATCH_PAST_ORDER_MS;
+  if (watch) {
+    watch.untilMs = untilMs;
+    return;
+  }
+  const mine = { untilMs };
+  refusalWatch.set(run.id, mine);
+  void (async () => {
+    try {
+      // Read as the first order leaves: its refusal cannot be in the game's events yet.
+      const mark = await markEvents(run.agentId);
+      const startedAt = Date.now();
+      while (run.endedAtMs === null && Date.now() < mine.untilMs) {
+        await new Promise((r) => setTimeout(r, nextLookMs(Date.now() - startedAt)));
+        for (const e of (await lookAtEvents(run.agentId, mark)) ?? []) {
           const p = e.payload ?? {};
-          const at = typeof e.emittedAt === "number" ? e.emittedAt : Date.parse(e.emittedAt);
-          if (seenHere.has(e.eventId) || p.kind !== "action_failed" || p.actionKind !== "move_to") continue;
-          if ((typeof p.agentId === "string" && p.agentId !== run.agentId) || !(at >= run.startedAtMs)) continue;
-          seenHere.add(e.eventId);
+          if (p.kind !== "action_failed" || p.actionKind !== "move_to") continue;
+          if (typeof p.agentId === "string" && p.agentId !== run.agentId) continue;
           const why = String(p.reason ?? "refused, with no reason given");
           run.stats.lost += 1;
           say(run, `Refused: ${why}`);
           if (++run.refusals >= 3 && run.endedAtMs === null) end(run, "failed", `Its orders are being refused — ${why}`);
         }
-      } finally {
-        refusalWatch.delete(run.id);
       }
-    })();
-  }, 2_500).unref?.();
+    } finally {
+      refusalWatch.delete(run.id);
+    }
+  })();
 }
 
 function onTimer(runId: string, seq: number): void {

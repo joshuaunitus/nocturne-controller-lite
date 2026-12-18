@@ -26,6 +26,7 @@ import { saleCrystal } from "./sale-fee";
 import {
   arm,
   checkLease,
+  controlLost,
   controlState,
   heldForMs,
   inControl,
@@ -688,7 +689,7 @@ const craftSent = shared(
   () => new Map<string, { heaviest: string; excessBefore: number; countBefore: number; name: string }>(),
 );
 
-/** A merchant that refused a sale: `agentId|merchantName|itemId` → until when the Sell switch leaves it alone. */
+/** A merchant that refused a sale, or whose sale was not confirmed: `agentId|merchantName|itemId` → until when the Sell switch leaves it alone. */
 const sellRefused = shared("automation-sell-refused", () => new Map<string, number>());
 const SELL_REFUSED_HOLD_MS = 10 * 60_000;
 
@@ -926,7 +927,11 @@ async function runPass(agentId: string): Promise<void> {
   const control = await controlState(agentId);
   if (!control.armed) {
     if (leaseLapsed(agentId)) outageBegins(agentId, control.waiting?.why ?? "the lease is gone");
-    else await halt(agentId, "Control was lost, so automation stopped.");
+    else {
+      // Why, when control.ts knows (another server driving the agent): the log is where the README sends people.
+      const why = controlLost(agentId);
+      await halt(agentId, why && Date.now() - why.atMs < 5 * 60_000 ? `Control was lost, so automation stopped: ${why.why}.` : "Control was lost, so automation stopped.");
+    }
     return;
   }
 
@@ -1236,16 +1241,24 @@ async function runPass(agentId: string): Promise<void> {
             merchantTieRank(a, near) - merchantTieRank(b, near) ||
             a.name.localeCompare(b.name),
         )[0];
-    // How many may go to that buyer, in its whole lots: food only past what the keep-food switch keeps.
+    // What Sell leaves alone. With keep-food off it once sold all 40 meals of an agent whose Eat switch ate them (a
+    // peer review, 2026-12-17). Anything that heals, never: it is what Heal and Keep salves are for. Food, only when
+    // it is the pile slowing the agent, and of it only what is over the food kept: the keep-food switch's amount, or
+    // while Eat is on, the amount that switch would keep.
+    const [foodIds, heals] = await Promise.all([edibleIds(), healingIds()]);
+    const foodHeld = [...foodIds].reduce((n, id) => n + (inventory.inventory[id] ?? 0), 0);
+    const foodKept = config.food.enabled || config.eat.enabled ? (config.food.amount ?? DEFAULT_CONFIG.food.amount ?? 0) : 0;
+    // How many may go to that buyer, in its whole lots.
     const mayGo = (m: NonNullable<ReturnType<typeof buyerOf>>): number => {
       const id = m.trade.itemId;
-      const held = edibles.has(id)
-        ? Math.max(0, Math.min(inventory.inventory[id] ?? 0, foodCarried - foodReserve))
+      if (heals.has(id)) return 0;
+      const held = foodIds.has(id)
+        ? id === heaviest ? Math.max(0, Math.min(inventory.inventory[id] ?? 0, foodHeld - foodKept)) : 0
         : (inventory.inventory[id] ?? 0);
       return Math.floor(held / m.trade.batchMultiple) * m.trade.batchMultiple;
     };
     const others = Object.entries(inventory.inventory)
-      .filter(([id, n]) => id !== heaviest && id !== "crystal" && n > 0)
+      .filter(([id, n]) => id !== heaviest && id !== "crystal" && n > 0 && !foodIds.has(id) && !heals.has(id))
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .map(([id]) => id);
     let offer: ReturnType<typeof buyerOf> = undefined;
@@ -1259,7 +1272,7 @@ async function runPass(agentId: string): Promise<void> {
       // What the bag gets after the depot's fee (sale-fee.ts): a sale that brings nothing is no sale.
       const got = saleCrystal((q / m.offer.acceptsQuantity) * m.offer.paysQuantity);
       if (q < 1 || got < 1) {
-        if (id === heaviest && edibles.has(id)) keptFood = true;
+        if (id === heaviest && foodIds.has(id)) keptFood = true;
         continue;
       }
       offer = m;
@@ -1274,7 +1287,7 @@ async function runPass(agentId: string): Promise<void> {
     if (!heaviest) {
       record(agentId, "sell", "note", "Overloaded, but the game names no heaviest item.");
     } else if (!offer) {
-      // Left alone after a refusal (sellRefused), kept as food, or nobody buys it at all: different things to read.
+      // Left alone after a refusal or a sale not confirmed (sellRefused), kept as food, or nobody buys it at all.
       const heldUntil = Math.max(
         0,
         ...[...sellRefused].filter(([k, until]) => k.startsWith(`${agentId}|`) && k.endsWith(`|${heaviest}`) && until > Date.now()).map(([, until]) => until),
@@ -1284,9 +1297,9 @@ async function runPass(agentId: string): Promise<void> {
         "sell",
         "note",
         keptFood
-          ? `Keeping ${foodCarried} food for the keep-food switch — not selling ${heaviest}, and nothing else it carries sells.`
+          ? `Keeping ${foodHeld} food ${config.food.enabled ? "for the keep-food switch" : "to eat"} — not selling ${heaviest}, and nothing else it carries sells.`
           : heldUntil
-            ? `Overloaded with ${heaviest}; its buyer refused the last sale, so it is asked again in ${Math.ceil((heldUntil - Date.now()) / 60_000)} min. Nothing else it carries sells.`
+            ? `Overloaded with ${heaviest}; its last sale was refused or not confirmed, so its buyer is asked again in ${Math.ceil((heldUntil - Date.now()) / 60_000)} min. Nothing else it carries sells.`
             : `Overloaded with ${heaviest}, but nobody is buying it, nor anything else it carries.`,
       );
     } else if (!withinRateLimit(agentId)) {
@@ -1320,8 +1333,11 @@ async function runPass(agentId: string): Promise<void> {
             "acted",
             outcome.status === "confirmed"
               ? `Working at ${inventory.load.workSpeedPercent}% — sold ${quantity} × ${itemId} for ${pays} crystal at ${offer.name}.${instead} ${outcome.detail}`
-              : `Working at ${inventory.load.workSpeedPercent}% — offered ${quantity} × ${itemId} to ${offer.name} for ${pays} crystal; not confirmed yet.${instead}`,
+              : `Working at ${inventory.load.workSpeedPercent}% — offered ${quantity} × ${itemId} to ${offer.name} for ${pays} crystal; not confirmed yet, so not offered there again for ${SELL_REFUSED_HOLD_MS / 60_000} minutes.${instead}`,
           );
+          // Not seen to land: it may well have. Sent again every pass, one sale went three times in four minutes (a
+          // peer review, 2026-12-17); held as a refusal is, it goes once.
+          if (outcome.status === "pending") sellRefused.set(`${agentId}|${offer.trade.merchantName}|${offer.trade.itemId}`, Date.now() + SELL_REFUSED_HOLD_MS);
         }
       } catch (err) {
         record(

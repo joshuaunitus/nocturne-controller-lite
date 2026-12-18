@@ -210,11 +210,14 @@ but no two may drive the same agent at once.
 
 An agent has one control lease at a time, and every action this app sends an
 agent goes under it. Two servers holding the same agent's key each ask for
-that lease and take it from one another, and whichever loses it turns its
-automation off and says so in its log (*"Control was lost, so automation
-stopped."*). With switches on for the same agent in both, each resumes that
-agent at start-up and the tug of war starts again. Even a single message, or
-one of the fleet's orders, takes the lease for a moment.
+that lease and take it from one another. A lease the game takes away while it
+is still good is taken back, since the game forgetting every session at a
+restart looks the same at first. When the game's own map shows somebody else
+holding the agent each time, and it happens twice within five minutes, it is
+another server's, and Lite turns that agent's automation off and says so in
+its log (*"Control was lost, so automation stopped: another server seems to be
+driving it…"*). Even a single message, or one of the fleet's orders, takes the
+lease for a moment.
 
 So give each agent to one server:
 
@@ -584,7 +587,11 @@ weight; starting a job clears the idleness.
 - **Keep working** — restarts the profession job when it has stopped.
 - **Sell the load off** below a work-speed threshold, to whoever buys the item
   the game names as heaviest; at the same price, the buyer the fewest doors
-  away. A buyer no door leads to (Central, from the Bison zones) is reached by
+  away. When nobody buys it, the next biggest pile a merchant buys goes instead.
+  Never anything that heals, and food only when it is the heaviest, keeping
+  Keep food's stock, or the same amount while Eat is on. A sale not seen to
+  land is not offered to that buyer again for ten minutes, as a refused one
+  isn't. A buyer no door leads to (Central, from the Bison zones) is reached by
   district travel first, and sold to on the next pass.
 - **Craft the load off** — turns the heaviest item into something lighter, logs
   into planks, and measures the load before and after rather than assuming. It
@@ -648,7 +655,7 @@ held back by the rest), as ceilings rather than targets.
 
 Automation turns its switches off, and says why in the log, only on a definite
 signal: you switch them off, you release control, another server takes the agent
-while our lease was still good,
+twice within five minutes while our lease was still good,
 a live event locks the agent, or it drops out of the world.
 
 Everything else is treated as temporary. **A restart** resumes every agent whose

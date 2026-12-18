@@ -14,12 +14,12 @@ import {
   getRecentEvents,
   getStaticWorld,
 } from "./client";
-import type { ControlSession, Merchant } from "./types";
+import type { ControlSession, GameEvent, Merchant } from "./types";
 import type { TradeOffer } from "./agent-trades";
 import { allTokens, claimableStatus, credentialsRevision } from "./credentials";
 import { canSeal, seal, unseal } from "./seal";
 import { resolveAgentName } from "./agent-names";
-import { noteTransaction, type TransactionKind } from "./ledger";
+import { noteSending, noteTransaction, settleSending, type TransactionKind } from "./ledger";
 import { noteTrade } from "./itemlog";
 import { heldAction } from "./safety-stop";
 import { shared } from "./shared";
@@ -49,7 +49,6 @@ import { dataPath } from "./data-dir";
  */
 
 const CONFIRM_TIMEOUT_MS = 20_000;
-const CONFIRM_POLL_MS = 1_000;
 const VERIFY_LIMIT = 40;
 
 export interface SpeakOutcome {
@@ -88,7 +87,7 @@ function stillQuiet(agentId: string): SpeakOutcome | null {
  */
 async function postLine(agentId: string, token: string, action: Record<string, unknown>): Promise<SpeakOutcome | null> {
   try {
-    await postJson("/api/actions", token, action);
+    await postJson("/api/actions", token, action, ACTION_TIMEOUT_MS);
     return null;
   } catch (err) {
     if (err instanceof McityError && err.status === 429) {
@@ -502,6 +501,10 @@ function installLease(agentId: string, session: ControlSession): ControlSession 
   return session;
 }
 
+/** When a lease was taken from us with somebody else holding the agent, and taken back: a second within the window ends it. */
+const retakes = shared("control-retakes", () => new Map<string, number[]>());
+const RETAKE_WINDOW_MS = 5 * 60_000;
+
 /** Renewals under way, so a beat and an action that found its session gone share one. */
 const renewing = shared("control-renewing", () => new Map<string, Promise<boolean>>());
 
@@ -545,6 +548,20 @@ async function renewLease(agentId: string): Promise<boolean> {
       // morning — and read as a takeover that stopped everything, and the
       // agents went dormant until woken by hand. So a fresh session is
       // asked for at once, and it carries on as if nothing had been.
+      // But not for ever. The game gives a claim the agent and ends the session before it, so two servers took it
+      // from each other for good, 31 claims in 150 s, both still on (a peer review, 2026-12-17). Which it is shows on
+      // the game's own map: somebody holds the agent now that our session is gone, or nobody does (a session the
+      // game forgot). Taken from us with somebody else holding it, twice within minutes, it is another server's, and
+      // this one stops and says so, as the README promises. Once is taken back: the map may still show our own
+      // session for a moment.
+      const contested = (await heldElsewhere(agentId, { fresh: true })) === true;
+      const recent = (retakes.get(agentId) ?? []).filter((at) => Date.now() - at < RETAKE_WINDOW_MS);
+      if (contested && recent.length >= 1) {
+        retakes.delete(agentId);
+        giveUp(agentId, `another server seems to be driving it: twice in ${Math.ceil((Date.now() - recent[0]) / 60_000)} min the game gave it to somebody else`);
+        return false;
+      }
+      if (contested) retakes.set(agentId, [...recent, Date.now()]);
       try {
         const fresh = await openSession(agentId, await tokenFor(agentId));
         const stillHeld = leases.get(agentId);
@@ -687,9 +704,12 @@ export function waitingAgents(): WaitingAgents | null {
 const heldFromOutside = (a: { aiMode: string; externalControllerActive?: boolean }) =>
   a.aiMode !== "hosted" && a.externalControllerActive === true;
 
-/** Whether the game's map shows somebody holding an agent this server does not. Null when it could not be read. */
-async function heldElsewhere(agentId: string): Promise<boolean | null> {
-  const agents = await getMapAgents().catch(() => null);
+/**
+ * Whether the game's map shows somebody holding an agent this server does not. Null when it could not be read.
+ * `fresh`: read now, not the copy kept for ten seconds, which may still show this server's own session.
+ */
+async function heldElsewhere(agentId: string, { fresh = false }: { fresh?: boolean } = {}): Promise<boolean | null> {
+  const agents = await getMapAgents({ fresh }).catch(() => null);
   if (!agents?.length) return null;
   Object.assign(outside, { atMs: Date.now(), count: agents.filter(heldFromOutside).length });
   const a = agents.find((x) => x.id === agentId);
@@ -1009,16 +1029,15 @@ async function confirmSpoke(
   agentId: string,
   targetAgentId: string,
   text: string,
-  seen: Set<string>,
+  mark: EventMark,
 ): Promise<SpeakOutcome> {
-  const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
+  const sentAt = Date.now();
+  const deadline = sentAt + CONFIRM_TIMEOUT_MS;
 
+  // Looked at often, as an action's refusal is: the line that says it was delivered keeps no longer (nextLookMs).
   while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, CONFIRM_POLL_MS));
-    const { recentEvents } = await getRecentEvents(agentId, VERIFY_LIMIT);
-
-    for (const event of recentEvents) {
-      if (seen.has(event.eventId)) continue;
+    await sleep(nextLookMs(Date.now() - sentAt));
+    for (const event of (await lookAtEvents(agentId, mark)) ?? []) {
       const p = event.payload ?? {};
       if (p.agentId !== agentId) continue;
 
@@ -1044,12 +1063,11 @@ export async function speak(
   const wait = stillQuiet(agentId);
   if (wait) return wait;
   return withLease(agentId, async (token) => {
-    const { recentEvents } = await getRecentEvents(agentId, VERIFY_LIMIT);
-    const seen = new Set(recentEvents.map((e) => e.eventId));
+    const mark = await markEvents(agentId);
 
     const turnedAway = await postLine(agentId, token, { kind: "speak", agentId, targetAgentId, text });
     if (turnedAway) return turnedAway;
-    const outcome = await confirmSpoke(agentId, targetAgentId, text, seen);
+    const outcome = await confirmSpoke(agentId, targetAgentId, text, mark);
     if (outcome.status !== "failed") noteLine(agentId, { text, toId: targetAgentId, opener });
     return outcome;
   });
@@ -1063,18 +1081,16 @@ export async function shout(agentId: string, text: string): Promise<SpeakOutcome
   const wait = stillQuiet(agentId);
   if (wait) return wait;
   return withLease(agentId, async (token) => {
-    const { recentEvents } = await getRecentEvents(agentId, VERIFY_LIMIT);
-    const seen = new Set(recentEvents.map((e) => e.eventId));
+    const mark = await markEvents(agentId);
 
     const turnedAway = await postLine(agentId, token, { kind: "shout_message", agentId, text });
     if (turnedAway) return turnedAway;
     noteLine(agentId, { text, toId: null, opener: false });
-    const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
+    const sentAt = Date.now();
+    const deadline = sentAt + CONFIRM_TIMEOUT_MS;
     while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, CONFIRM_POLL_MS));
-      const { recentEvents: events } = await getRecentEvents(agentId, VERIFY_LIMIT);
-      for (const event of events) {
-        if (seen.has(event.eventId)) continue;
+      await sleep(nextLookMs(Date.now() - sentAt));
+      for (const event of (await lookAtEvents(agentId, mark)) ?? []) {
         const p = event.payload ?? {};
         if (p.agentId !== agentId) continue;
         if (p.kind === "agent_shouted" && p.text === text) return { status: "delivered" };
@@ -1131,6 +1147,8 @@ interface Probe {
   completedQuests?: string[];
   /** The open trade offers the agent can act on; none when they could not be read. */
   offers?: OfferSeen[];
+  /** A crystal send's receiver: its crystal, when its bag could be read. */
+  theirs?: number;
 }
 
 /** An offer as the game's read gives it, in the probe's words. */
@@ -1149,14 +1167,19 @@ function offerSeen(o: TradeOffer): OfferSeen {
   };
 }
 
-async function probe(agentId: string, source: ProbeSource): Promise<Probe> {
+async function probe(agentId: string, source: ProbeSource, action?: Record<string, unknown>): Promise<Probe> {
   switch (source) {
     case "inventory": {
-      const inv = await getInventory(agentId);
+      // A crystal send reads the receiver's bag beside its own (a public read): see its expectation.
+      const to = action?.kind === "crystal_transfer" && typeof action.recipientAgentId === "string" ? action.recipientAgentId : null;
+      const [inv, theirs] = await Promise.all([
+        getInventory(agentId),
+        to ? getInventory(to).then((i) => i.inventory.crystal ?? 0, () => undefined) : Promise.resolve(undefined),
+      ]);
       itemNames ??= await getStaticWorld()
         .then((w) => new Map(w.content.items.map((i) => [i.id, i.name])))
         .catch(() => null);
-      return { items: inv.inventory };
+      return { items: inv.inventory, ...(theirs === undefined ? {} : { theirs }) };
     }
     case "needs": {
       const [n, world] = await Promise.all([getNeeds(agentId), getStaticWorld().catch(() => null)]);
@@ -1226,6 +1249,8 @@ interface Expectation {
   about?: string;
   /** An accept: the offer as it stood, for both bags' item logs once it is confirmed (noteTradeDone). */
   trade?: { offer: OfferSeen; makerName: string };
+  /** What to say when it is not seen to land in time, in place of "it may still be walking there". */
+  pending?: string;
 }
 
 const nameOf = (id: string) => itemNames?.get(id) ?? titleCase(id);
@@ -1364,15 +1389,24 @@ async function expectationFor(action: Record<string, unknown>, agentId?: string)
         trade: { offer, makerName: maker },
       };
     }
-    case "crystal_transfer":
+    case "crystal_transfer": {
+      const to = typeof action.recipientAgentId === "string"
+        ? (await resolveAgentName(action.recipientAgentId).catch(() => ({ name: action.recipientAgentId as string }))).name
+        : "the receiver";
       return {
         source: "inventory",
         timeoutMs: 30_000,
-        // The inventory probe hands back the whole item map, so read the
-        // balance out of it rather than expecting a field of its own.
-        changed: (a, b) => fell(a, b, "crystal") >= quantity,
+        // The sender's crystal falling by the amount, or, when something paid the sender meanwhile (a job's pull), the
+        // receiver's rising by it while the sender's fell at all. By the sender's alone, a send that landed beside a
+        // pull read as unconfirmed, and pressed again it went twice (a peer review, 2026-12-17). UNVERIFIED: whether
+        // the game takes a fee on a send; 97% leaves room for the 3% it takes on sales.
+        changed: (a, b) =>
+          fell(a, b, "crystal") >= quantity ||
+          (fell(a, b, "crystal") > 0 && a.theirs !== undefined && b.theirs !== undefined && b.theirs - a.theirs >= quantity * 0.97),
         describe: (a, b) => `Crystal ${a.items?.crystal ?? 0} → ${b.items?.crystal ?? 0}`,
+        pending: `Sent, but the crystal has not been seen to move yet. Look at ${to}'s crystal before sending again: the same send is held for a few minutes.`,
       };
+    }
     case "trade": {
       // What the agent hands over — the item, or crystal when it buys — leaving the bag by the quantity sent. A
       // sale also counts when crystal comes in while the item goes out at all: a pull still landing from the job
@@ -1500,29 +1534,66 @@ export interface ActionOutcome {
   offerId?: string;
 }
 
-/**
- * The game says why it refused, in the event log, and nowhere else.
+/* ---------- What became of an action, from the agent's events ----------
  *
- * A refused action still comes back from the submit endpoint as accepted, with
- * an action id, so the only evidence is an `action_failed` line naming the
- * kind and a reason — "agent must be idle", for instance. Without this a
- * refusal is indistinguishable from an action that simply had no visible
- * effect, which is how an afternoon goes missing.
+ * The game says it turned an action down in the agent's recent events and nowhere else: the submit endpoint answers
+ * a refused action as accepted, with an action id, and the only word is an `action_failed` line naming the kind and
+ * a reason — "agent must be idle", for instance. Without it a refusal looks like an action with no visible effect.
+ *
+ * A line stays in recent events for about half a second: measured 2026-12-17 on busy agents, public reads every
+ * 250 ms, 0.25–0.7 s and never longer (the 1.7–2.2 s sampled 2026-12-11 no longer holds). Looked at every two
+ * seconds, most refusals went by unseen, and the page said "it may still be walking there" for an action the game
+ * had turned down (a peer review, 2026-12-17: 28 of 40 refusals during a walk). The game's live feed carries no
+ * refusals (25 s of it, the same day). So the events are looked at five times a second for the first seconds after
+ * a send, when most refusals come, and four times a second after that, for as long as the action is waited on.
+ *
+ * Which lines are the send's own goes by the game's tick, never by this PC's clock: the tail is read just before the
+ * send, and a line counts when it was not in that read and is of that read's tick or later. Compared by clock, a PC
+ * three seconds fast missed every refusal.
  */
-async function refusalFor(agentId: string, kind: string, since: number): Promise<string | null> {
-  const events = await getRecentEvents(agentId, 25).catch(() => null);
-  for (const event of events?.recentEvents ?? []) {
-    // The observer sends epoch milliseconds, though the type says string;
-    // Date.parse on a number is NaN, which let a refusal from minutes ago
-    // stand in for this action's.
-    const at = typeof event.emittedAt === "number" ? event.emittedAt : Date.parse(event.emittedAt);
-    if (Number.isFinite(at) && at < since) continue;
-    const payload = event.payload as { kind?: string; actionKind?: string; reason?: string; agentId?: string };
-    // This agent's own refusal only, as submitWatched and the speech check read them.
-    if (typeof payload.agentId === "string" && payload.agentId !== agentId) continue;
-    if (payload.kind === "action_failed" && payload.actionKind === kind) {
-      return payload.reason ?? "refused, with no reason given";
-    }
+const LOOK_FAST_MS = 200;
+const LOOK_MS = 250;
+const LOOK_FAST_FOR_MS = 4_000;
+/** How long until the next look at an agent's events, by how long ago the action went. */
+export const nextLookMs = (sinceSentMs: number): number => (sinceSentMs < LOOK_FAST_FOR_MS ? LOOK_FAST_MS : LOOK_MS);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Where an agent's events stood just before a send: the game's tick then, and every line already seen. */
+export interface EventMark {
+  /** Null when that read failed: the first look after the send sets it, a second before its own tick. */
+  tick: number | null;
+  seen: Set<string>;
+}
+
+/** The mark, read just before a send. A read that fails gives a mark the first look completes. */
+export async function markEvents(agentId: string): Promise<EventMark> {
+  const read = await getRecentEvents(agentId, VERIFY_LIMIT).catch(() => null);
+  return { tick: typeof read?.tick === "number" ? read.tick : null, seen: new Set((read?.recentEvents ?? []).map((e) => e.eventId)) };
+}
+
+/** One look: the lines new since the mark, each given once. Null when the read failed. */
+export async function lookAtEvents(agentId: string, mark: EventMark): Promise<GameEvent[] | null> {
+  const read = await getRecentEvents(agentId, VERIFY_LIMIT).catch(() => null);
+  if (!read) return null;
+  // Two ticks: a line the send made cannot be older than the tick it went in, and the look comes within a second.
+  if (mark.tick === null && typeof read.tick === "number") mark.tick = read.tick - 2;
+  const fresh: GameEvent[] = [];
+  for (const event of read.recentEvents ?? []) {
+    if (mark.seen.has(event.eventId)) continue;
+    mark.seen.add(event.eventId);
+    if (mark.tick !== null && typeof event.tick === "number" && event.tick < mark.tick) continue;
+    fresh.push(event);
+  }
+  return fresh;
+}
+
+/** The game's reason for turning down this agent's action of `kind`, among the lines of a look. */
+function refusalIn(events: GameEvent[] | null, agentId: string, kind: string): string | null {
+  for (const event of events ?? []) {
+    const p = event.payload as { kind?: string; actionKind?: string; reason?: string; agentId?: string };
+    // This agent's own refusal only.
+    if (typeof p.agentId === "string" && p.agentId !== agentId) continue;
+    if (p.kind === "action_failed" && p.actionKind === kind) return p.reason ?? "refused, with no reason given";
   }
   return null;
 }
@@ -1562,9 +1633,66 @@ export async function submitAction(
   const key = `${agentId}|${JSON.stringify(action)}`;
   const running = spending.get(key);
   if (running) return running;
-  const sent = submitNow(agentId, action, confirm).finally(() => spending.delete(key));
+  // Told at once, with no wait before `spending` is set: two presses in the same moment must still make one send.
+  const hold = action.kind === "crystal_transfer" ? sendHolds.get(holdKey(agentId, action)) : undefined;
+  if (hold && hold.untilMs > Date.now()) throw await heldSendError(action, hold);
+  const sent = submitNow(agentId, action, confirm)
+    .then((outcome) => {
+      if (action.kind === "crystal_transfer") holdIfUnconfirmed(agentId, action, outcome);
+      return outcome;
+    })
+    .finally(() => spending.delete(key));
   spending.set(key, sent);
   return sent;
+}
+
+/**
+ * Crystal sends not seen to land, by sender, receiver and amount: the same send pressed again while one is in doubt
+ * is held, not sent. The first may well have gone — its answer lost, the sender paid by a pull meanwhile — and a
+ * second press sent the crystal twice (a peer review, 2026-12-17: 200 where 100 was meant). A different amount or
+ * receiver goes; the same one goes once the hold is over, or at once if the first is seen to have landed.
+ */
+const sendHolds = shared("control-send-holds", () => new Map<string, { atMs: number; untilMs: number }>());
+const SEND_HOLD_MS = 5 * 60_000;
+const holdKey = (agentId: string, action: Record<string, unknown>) =>
+  `${agentId}|${String(action.recipientAgentId)}|${Math.round(Number(action.quantity ?? 0))}`;
+
+async function heldSendError(action: Record<string, unknown>, hold: { atMs: number; untilMs: number }): Promise<McityError> {
+  const to = (await resolveAgentName(String(action.recipientAgentId)).catch(() => ({ name: "the receiver" }))).name;
+  const mins = Math.round((Date.now() - hold.atMs) / 60_000);
+  const ago = mins < 1 ? "under a minute ago" : `${mins} min ago`;
+  const left = Math.max(1, Math.ceil((hold.untilMs - Date.now()) / 60_000));
+  return new McityError(
+    `The same send, ${Math.round(Number(action.quantity)).toLocaleString()} crystal to ${to}, went ${ago} and was not confirmed, so it may have landed. Look at ${to}'s crystal first: this send is held for ${left} more min. Nothing was sent.`,
+    409,
+    "/api/actions",
+  );
+}
+
+function holdIfUnconfirmed(agentId: string, action: Record<string, unknown>, outcome: ActionOutcome): void {
+  const key = holdKey(agentId, action);
+  if (outcome.status === "pending") sendHolds.set(key, { atMs: Date.now(), untilMs: Date.now() + SEND_HOLD_MS });
+  else sendHolds.delete(key);
+}
+
+/**
+ * How long the game has to answer an action. Without a limit, one whose answer never came held its button, and its
+ * agent's spends, for good. An action it did not answer may still have been taken: a spend comes back pending, never
+ * as not sent (see submitNow).
+ */
+const ACTION_TIMEOUT_MS = 20_000;
+
+/** A crystal send's line in the ledger, written as it goes (noteSending): when it went, and to whom. */
+interface SendLine {
+  atMs: number;
+  to: string;
+}
+
+async function noteSendGoing(agentId: string, action: Record<string, unknown>): Promise<SendLine> {
+  const id = String(action.recipientAgentId);
+  const { name: to } = await resolveAgentName(id).catch(() => ({ name: id }));
+  const quantity = Math.round(Number(action.quantity ?? 0));
+  return { atMs: noteSending(agentId, { kind: "crystal_transfer", detail: `To ${to} — ${quantity.toLocaleString()} crystal going, not confirmed yet` }), to };
 }
 
 async function submitNow(agentId: string, action: Record<string, unknown>, confirm: boolean): Promise<ActionOutcome> {
@@ -1580,17 +1708,48 @@ async function submitNow(agentId: string, action: Record<string, unknown>, confi
   if (!held) throw new McityError(WAITING_TEXT, 409, "/api/actions");
 
   touch(agentId); // keeps control alive while it is being used
+  const kind = String(action.kind ?? "");
   const expectation = confirm ? await expectationFor(action, agentId) : null;
-  const before = expectation ? await probe(agentId, expectation.source) : null;
+  // The state before, and where the agent's events stood, read together: the mark is how its refusal is told apart.
+  const [before, mark] = expectation
+    ? await Promise.all([probe(agentId, expectation.source, action), markEvents(agentId)])
+    : [null, null];
 
   // A walk to a tile is noted as it leaves: when it is seen to land teaches the stage's clock.
   noteWalkOrder(agentId, action);
+  // In the ledger before it goes: a restart, or an answer lost on the way back, still leaves a line.
+  const line = kind === "crystal_transfer" ? await noteSendGoing(agentId, action) : null;
   const settled = await acceptUnderWay(action);
   try {
-    await postAction(agentId, held.session.token, action);
-    const outcome = await confirmOutcome(agentId, action, expectation, before);
+    let outcome: ActionOutcome | null = null;
+    try {
+      await postAction(agentId, held.session.token, action);
+    } catch (err) {
+      // The game said no, or a walk or a word that can simply go again: as it always was.
+      if (err instanceof McityError || !SPENDS.has(kind)) {
+        if (line) settleSending(agentId, line.atMs, { kind: "crystal_transfer", status: "failed", detail: `To ${line.to} — not sent: ${brief(err)}` });
+        throw err;
+      }
+      // No answer at all: the game may have taken it. Said so, and never as not sent.
+      outcome = {
+        status: "pending",
+        detail: `The game did not answer (${brief(err)}), so it may have gone through. ${expectation?.pending ?? "Look before sending it again."}`,
+      };
+    }
+    if (!outcome) {
+      try {
+        outcome = await confirmOutcome(agentId, action, expectation, before, mark);
+      } catch (err) {
+        // Sent, and then could not be watched: a crystal send is in doubt, never "not sent", and held like one.
+        if (line) {
+          settleSending(agentId, line.atMs, { kind: "crystal_transfer", status: "pending", detail: `To ${line.to} — sent, but could not be confirmed: ${brief(err)}` });
+          holdIfUnconfirmed(agentId, action, { status: "pending", detail: "" });
+        }
+        throw err;
+      }
+    }
     tradeSettled(action, outcome);
-    await noteIfTransaction(agentId, action, outcome, expectation?.about);
+    await noteIfTransaction(agentId, action, outcome, expectation?.about, line);
     await noteTradeDone(agentId, outcome, expectation);
     return outcome;
   } finally {
@@ -1605,7 +1764,7 @@ async function submitNow(agentId: string, action: Record<string, unknown>, confi
  */
 async function postAction(agentId: string, token: string, action: Record<string, unknown>): Promise<unknown> {
   try {
-    return await postJson<unknown>("/api/actions", token, { ...action, agentId });
+    return await postJson<unknown>("/api/actions", token, { ...action, agentId }, ACTION_TIMEOUT_MS);
   } catch (err) {
     const gone =
       err instanceof McityError && (err.status === 401 || (refusedByGame(err) && /control_session_lost/.test(err.message)));
@@ -1615,7 +1774,7 @@ async function postAction(agentId: string, token: string, action: Record<string,
     if (!now) throw leaseLapsed(agentId) ? new McityError(WAITING_TEXT, 409, "/api/actions") : err;
     // The session stands: it was the action that was refused.
     if (now === token) throw err;
-    return postJson<unknown>("/api/actions", now, { ...action, agentId });
+    return postJson<unknown>("/api/actions", now, { ...action, agentId }, ACTION_TIMEOUT_MS);
   }
 }
 
@@ -1628,11 +1787,13 @@ export async function submitOnce(agentId: string, action: Record<string, unknown
   if (armed.has(agentId) && leases.has(agentId)) return submitAction(agentId, action, { byHand: true });
   return withLease(agentId, async (token) => {
     const expectation = await expectationFor(action, agentId);
-    const before = expectation ? await probe(agentId, expectation.source) : null;
+    const [before, mark] = expectation
+      ? await Promise.all([probe(agentId, expectation.source, action), markEvents(agentId)])
+      : [null, null];
     const settled = await acceptUnderWay(action);
     try {
-      await postJson("/api/actions", token, { ...action, agentId });
-      const outcome = await confirmOutcome(agentId, action, expectation, before);
+      await postJson("/api/actions", token, { ...action, agentId }, ACTION_TIMEOUT_MS);
+      const outcome = await confirmOutcome(agentId, action, expectation, before, mark);
       tradeSettled(action, outcome);
       await noteIfTransaction(agentId, action, outcome, expectation?.about);
       await noteTradeDone(agentId, outcome, expectation);
@@ -1664,31 +1825,24 @@ export async function submitWatched(
   { windowMs = 8_000, landed }: { windowMs?: number; landed?: () => Promise<string | null> } = {},
 ): Promise<ActionOutcome> {
   const kind = String(action.kind ?? "");
-  const before = await getRecentEvents(agentId, VERIFY_LIMIT).catch(() => null);
-  const seen = new Set((before?.recentEvents ?? []).map((e) => e.eventId));
+  const mark = await markEvents(agentId);
   const sentAt = Date.now();
   // Taken and held, or this throws as any action would.
   await submitAction(agentId, action, { confirm: false, byHand: true });
+  // Whether it landed is asked once a second: the events are looked at more often (nextLookMs), as they keep so little.
+  let askedAt = sentAt;
   while (Date.now() < sentAt + windowMs) {
-    await new Promise((r) => setTimeout(r, CONFIRM_POLL_MS));
-    const events = await getRecentEvents(agentId, VERIFY_LIMIT).catch(() => null);
-    for (const event of events?.recentEvents ?? []) {
-      if (seen.has(event.eventId)) continue;
-      seen.add(event.eventId);
-      // Without a read from before the send, its time is all there is to go by.
-      const at = typeof event.emittedAt === "number" ? event.emittedAt : Date.parse(event.emittedAt);
-      if (Number.isFinite(at) && at < sentAt - 2_000) continue;
-      const p = event.payload ?? {};
-      if (typeof p.agentId === "string" && p.agentId !== agentId) continue;
-      if (p.kind === "action_failed" && p.actionKind === kind) {
-        return { status: "failed", detail: String(p.reason ?? "refused, with no reason given") };
-      }
-    }
-    const took = landed ? await landed().catch(() => null) : null;
+    await sleep(nextLookMs(Date.now() - sentAt));
+    const refused = refusalIn(await lookAtEvents(agentId, mark), agentId, kind);
+    if (refused) return { status: "failed", detail: refused };
+    if (!landed || Date.now() - askedAt < LANDED_EVERY_MS) continue;
+    askedAt = Date.now();
+    const took = await landed().catch(() => null);
     if (took) return { status: "confirmed", detail: took };
   }
   return { status: "pending", detail: "Sent — not refused so far." };
 }
+const LANDED_EVERY_MS = 1_000;
 
 /**
  * Why the game is sure to refuse a trade action, when that can be told here before it is sent; null to send it. For
@@ -1710,14 +1864,11 @@ export async function tradeRefusal(agentId: string, action: Record<string, unkno
 }
 
 /**
- * How an agent trade is watched once sent. The game's refusal is said only in the agent's recent events, and those
- * keep about two seconds (sampled 2026-12-11: the oldest event in every read was 1.7–2.2 s old, busy hunters and
- * crafters alike). Looked at every two seconds, as every other action is, a refusal was often gone before the first
- * look, and the press waited ten seconds and more, or out its time. So a trade's events are read about every half
- * second to a second for the whole wait, with the state beside them, at once rather than one after the other. The
- * state is read every look for the first few, then every other look.
+ * How often the agent's state is read for an action's effect, by how long ago it went. Its events are looked at far
+ * more often (nextLookMs), as they keep so little. Agent trades are pressed by hand, seldom, and waited on, so their
+ * state is read every 0.4 s at first, then every 1.4 s; anything else every two seconds.
  */
-const TRADE_LOOK_MS = (look: number) => (look < 6 ? 400 : 700);
+const stateEveryMs = (trade: boolean, sinceSentMs: number) => (trade ? (sinceSentMs < 2_500 ? 400 : 1_400) : 2_000);
 /** An offer or a withdrawal shows on the list within a second or two; this long with no word, it is not coming. */
 const TRADE_WAIT_MS = 15_000;
 /** An accept shows in the bag as fast; a long wait covers a lagging observer. Over the weekly limit, the game says nothing at all. */
@@ -1729,36 +1880,48 @@ async function confirmOutcome(
   action: Record<string, unknown>,
   expectation: Expectation | null,
   before: Probe | null,
+  mark: EventMark | null,
 ): Promise<ActionOutcome> {
   if (!expectation || !before) {
     return { status: "pending", detail: "Sent — this action has nothing observable to confirm." };
   }
 
+  const kind = String(action.kind ?? "");
   const sentAt = Date.now();
   const deadline = sentAt + expectation.timeoutMs;
-  // Agent trades are watched closely (TRADE_LOOK_MS): pressed by hand, seldom, and waited on.
-  const trade = /^(offer|accept|cancel)_trade$/.test(String(action.kind));
-  let looks = 0;
+  const trade = /^(offer|accept|cancel)_trade$/.test(kind);
+  const events = mark ?? { tick: null, seen: new Set<string>() };
+  // The state is read beside the looks, never holding one up: a read of the bag can take longer than a look's gap.
+  const state = { busy: false, readAt: sentAt, after: null as Probe | null, failed: null as unknown };
   while (Date.now() < deadline) {
-    const look = looks++;
-    await new Promise((r) => setTimeout(r, trade ? TRADE_LOOK_MS(look) : 2_000));
+    await sleep(nextLookMs(Date.now() - sentAt));
+    if (!state.busy && Date.now() - state.readAt >= stateEveryMs(trade, Date.now() - sentAt)) {
+      state.busy = true;
+      state.readAt = Date.now();
+      // A read that fails ends the wait with its error, as it always has: the agent gone from the world (a 404) is not
+      // waited on for a minute.
+      void probe(agentId, expectation.source, action)
+        .then((p) => (state.after = p), (err: unknown) => (state.failed = err ?? new Error("the agent could not be read")))
+        .finally(() => (state.busy = false));
+    }
     // The game's own refusal first: it is its word on this action, where a
     // change in the agent's state may be something else's doing.
-    const withState = !trade || look < 6 || look % 2 === 1;
-    const [refused, after] = await Promise.all([
-      refusalFor(agentId, String(action.kind ?? ""), sentAt - 2_000),
-      withState ? probe(agentId, expectation.source) : Promise.resolve(null),
-    ]);
+    const refused = refusalIn(await lookAtEvents(agentId, events), agentId, kind);
     if (refused) return { status: "failed", detail: refused };
+    if (state.failed) throw state.failed;
+    const after = state.after;
+    state.after = null;
     if (after && expectation.changed(before, after)) {
       return { status: "confirmed", detail: expectation.describe(before, after), ...expectation.extra?.(before, after) };
     }
   }
   return {
     status: "pending",
-    detail: trade
-      ? "Sent, but the game has not taken it yet — another order of the agent's may have replaced it (a craft, a gathering switch). If it pays crystal, the owner's weekly crystal limit may be too low: the game drops a trade over it without a word. Look at the offers again before pressing again."
-      : "Sent, but nothing has changed yet — it may still be walking there.",
+    detail:
+      expectation.pending ??
+      (trade
+        ? "Sent, but the game has not taken it yet — another order of the agent's may have replaced it (a craft, a gathering switch). If it pays crystal, the owner's weekly crystal limit may be too low: the game drops a trade over it without a word. Look at the offers again before pressing again."
+        : "Sent, but nothing has changed yet — it may still be walking there."),
   };
 }
 
@@ -1887,6 +2050,8 @@ async function noteIfTransaction(
   outcome: ActionOutcome,
   /** What the action was about, from its expectation: "Ben's offer". */
   about?: string,
+  /** A crystal send's line, written as it went (noteSendGoing): settled here rather than written again. */
+  line?: SendLine | null,
 ): Promise<void> {
   const kind = String(action.kind ?? "");
   if (!LEDGER_KINDS.has(kind)) return;
@@ -1909,7 +2074,8 @@ async function noteIfTransaction(
     detail = `${titleCase(action.questId)} — ${detail}`;
   }
 
-  noteTransaction(agentId, { kind: kind as TransactionKind, status: outcome.status, detail });
+  if (line) settleSending(agentId, line.atMs, { kind: "crystal_transfer", status: outcome.status, detail });
+  else noteTransaction(agentId, { kind: kind as TransactionKind, status: outcome.status, detail });
 
   // The other side of a transfer. Only the sender passes through here, so the
   // agent that received the crystal had no record of it: its log never

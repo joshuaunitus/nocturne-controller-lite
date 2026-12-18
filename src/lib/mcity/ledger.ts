@@ -67,6 +67,25 @@ export function noteTransaction(
   log.add(agentId, { atMs: now, ...entry });
 }
 
+/**
+ * A line written as a send goes, not confirmed, and the moment it went to find it again by. Written only once the
+ * wait for the game was over, a restart during that wait, or an answer lost on its way back, left no line at all,
+ * and the next press looked like the first (a peer review, 2026-12-17).
+ */
+export function noteSending(agentId: string, entry: Omit<TransactionEvent, "atMs" | "status">): number {
+  const atMs = Date.now();
+  log.add(agentId, { atMs, status: "pending", ...entry });
+  return atMs;
+}
+
+/** The line `noteSending` wrote, now saying how the send went. A new line if it has gone meanwhile. */
+export function settleSending(agentId: string, atMs: number, entry: Omit<TransactionEvent, "atMs">): void {
+  const list = log.get(agentId);
+  const i = list.findIndex((e) => e.atMs === atMs && e.kind === entry.kind && e.status === "pending");
+  if (i < 0) return noteTransaction(agentId, entry);
+  log.set(agentId, list.map((e, n) => (n === i ? { atMs, ...entry } : e)));
+}
+
 /** The newest first — the most recent few for the Trade tab, or more for the history. */
 export function getTransactionLog(agentId: string, limit = SHOWN): TransactionEvent[] {
   return log.get(agentId).slice(0, limit);

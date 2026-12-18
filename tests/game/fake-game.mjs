@@ -122,6 +122,17 @@ export async function createFakeGame({ port = 0 } = {}) {
     /** agentId -> events, oldest first. */
     events: new Map(),
     /**
+     * How long an event stays in recent-events. The real game's keep about half a second (measured 2026-12-17 on
+     * busy agents: 0.25–0.7 s), so an action's refusal is gone unless it is looked for at once.
+     */
+    eventLifeMs: 500,
+    /** How far the game's clock runs ahead of this PC's (behind, when negative): events carry the game's time. */
+    gameClockAheadMs: 0,
+    /** A claim granted ends every other session of that agent, as the real game does: two holders take it from one another. */
+    newClaimEndsOld: false,
+    /** kind -> ms: actions of that kind are taken at once, and answered only this much later (an answer lost on its way). */
+    slowAnswer: new Map(),
+    /**
      * Open trade offers between agents, in the skill's fields (2026-12-10). The real read's wrapper is not
      * documented; this stand-in sends `{ offers }`.
      */
@@ -168,10 +179,21 @@ export async function createFakeGame({ port = 0 } = {}) {
     ],
   };
 
+  // `shownAtMs` is this PC's time, for how long the event is kept; it is never sent.
   const event = (agentId, payload) => {
     const list = state.events.get(agentId) ?? [];
-    list.push({ eventId: `ev-${randomUUID()}`, emittedAt: Date.now(), tick: tick(), payload: { agentId, ...payload } });
+    const now = Date.now();
+    list.push({ eventId: `ev-${randomUUID()}`, emittedAt: now + state.gameClockAheadMs, tick: tick(), payload: { agentId, ...payload }, shownAtMs: now });
     state.events.set(agentId, list.slice(-200));
+  };
+  /** An agent's events as recent-events gives them: those still kept, newest first. */
+  const recentEvents = (agentId, limit) => {
+    const now = Date.now();
+    return (state.events.get(agentId) ?? [])
+      .filter((e) => now - e.shownAtMs <= state.eventLifeMs)
+      .slice(-limit)
+      .reverse()
+      .map(({ shownAtMs: _kept, ...e }) => e);
   };
 
   const fake = {
@@ -226,8 +248,9 @@ export async function createFakeGame({ port = 0 } = {}) {
     lock(agentId, on = true, allowedActions = ["vote"]) {
       state.agents.get(agentId).activeModule = on ? { id: "rap_battle", eventId: "event-A", allowedActions, locksCommonActions: true } : null;
     },
-    refuseNext(kind, reason = "Not now.") {
-      state.refuseNext.set(kind, reason);
+    /** The next action of `kind` is refused. `afterMs`: the refusal comes that much later, as one does during a walk. */
+    refuseNext(kind, reason = "Not now.", { afterMs = 0 } = {}) {
+      state.refuseNext.set(kind, { reason, afterMs });
     },
     /** A line in the agent's event log, as the game writes them. */
     event,
@@ -578,6 +601,7 @@ export async function createFakeGame({ port = 0 } = {}) {
       // With no words at all, as the game answered on 2026-12-15.
       if (!claim.granted) return res.writeHead(409).end();
       state.outOfWorld.delete(b.agentId);
+      if (state.newClaimEndsOld) fake.lose(b.agentId);
       return json(res, 200, newSession(b.agentId));
     }
     if (path === "/api/local-control/session/heartbeat" && req.method === "POST") {
@@ -602,14 +626,18 @@ export async function createFakeGame({ port = 0 } = {}) {
       const a = state.agents.get(agentId);
       const locked = a.activeModule?.locksCommonActions && action.kind !== "event_action";
       const scripted = state.refuseNext.get(action.kind);
-      const refused = locked ? LOCKED_REASON : scripted ?? null;
+      const refused = locked ? LOCKED_REASON : scripted?.reason ?? null;
       if (scripted) state.refuseNext.delete(action.kind);
       state.actions.push({ agentId, action, token: bearer(req), atMs: Date.now(), refused });
       nextTick();
-      if (refused) event(agentId, { kind: "action_failed", actionKind: action.kind, reason: refused });
+      const failed = { kind: "action_failed", actionKind: action.kind, reason: refused };
+      if (refused && !locked && scripted.afterMs) setTimeout(() => event(agentId, failed), scripted.afterMs).unref?.();
+      else if (refused) event(agentId, failed);
       else if (!state.noEffect.has(action.kind)) apply(a, action);
       // Whatever else happens in the world meanwhile (a test's: a job's pull landing, a transfer arriving).
       fake.onAction?.(a, action, refused);
+      const late = state.slowAnswer.get(action.kind);
+      if (late) await new Promise((r) => setTimeout(r, late));
       return json(res, 200, { accepted: true });
     }
 
@@ -619,7 +647,7 @@ export async function createFakeGame({ port = 0 } = {}) {
       if (!a || state.outOfWorld.has(a.id)) return json(res, 404, { error: "not live" });
       if (m[2] === "recent-events") {
         const limit = Number(url.searchParams.get("limit") ?? 25);
-        return json(res, 200, { ...base(a), recentEvents: (state.events.get(a.id) ?? []).slice(-limit).reverse() });
+        return json(res, 200, { ...base(a), recentEvents: recentEvents(a.id, limit) });
       }
       const read = reads[m[2]];
       return read ? json(res, 200, read(a)) : json(res, 404, { error: `no ${m[2]}` });

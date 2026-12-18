@@ -348,8 +348,8 @@ const liveMap = shared("live-map", () => ({
 }));
 const LIVE_MAP_MS = 10_000;
 
-async function getLiveMap(): Promise<{ at: number; map: LiveMap }> {
-  if (liveMap.value && Date.now() - liveMap.at < LIVE_MAP_MS) return { at: liveMap.at, map: liveMap.value };
+async function getLiveMap({ fresh = false }: { fresh?: boolean } = {}): Promise<{ at: number; map: LiveMap }> {
+  if (!fresh && liveMap.value && Date.now() - liveMap.at < LIVE_MAP_MS) return { at: liveMap.at, map: liveMap.value };
   liveMap.inflight ??= get<LiveMap>("/api/spectator/bootstrap", { revalidate: 0, timeoutMs: 20_000 })
     .then((r) => {
       liveMap.value = r;
@@ -399,8 +399,8 @@ export async function getTransitRoutes(): Promise<TransitRoute[]> {
  * live feed: for what changes slowly, read now and then, where keeping the
  * feed open for it would cost far more than one read.
  */
-export async function getMapAgents(): Promise<LiveAgent[]> {
-  const { map } = await getLiveMap();
+export async function getMapAgents({ fresh = false }: { fresh?: boolean } = {}): Promise<LiveAgent[]> {
+  const { map } = await getLiveMap({ fresh });
   return map.dynamicWorld?.agents ?? [];
 }
 
