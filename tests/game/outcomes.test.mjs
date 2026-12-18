@@ -166,8 +166,13 @@ describe("the sell switch", () => {
     fake.state.merchants.push(foodBuyer);
     try {
       await act(A.keepsFood, { op: "automation", automation: { sell: { enabled: true, threshold: 90 }, eat: { enabled: true } } });
-      const first = await eventually(async () => (await logOf(A.keepsFood)).find((l) => l.rule === "sell"), 45_000, "a sell line");
-      assert.match(first.text, /nobody is buying it, nor anything else/, JSON.stringify(first));
+      // Its look at the bag, not the note that it was switched on, which may come first.
+      const first = await eventually(
+        async () => (await logOf(A.keepsFood)).find((l) => l.rule === "sell" && /nobody is buying it, nor anything else/.test(l.text)),
+        45_000,
+        "the sell switch to find no buyer for the planks",
+      );
+      assert.ok(first);
       // Food the heaviest now: kept, as Eat is on (Keep food's 50, and it carries 40).
       a.load = { state: "heavy", workSpeedPercent: 70, heaviestItem: IDS.food };
       const kept = await eventually(async () => (await logOf(A.keepsFood)).find((l) => l.rule === "sell" && /Keeping 40 food to eat/.test(l.text)), 45_000, "the food kept");
