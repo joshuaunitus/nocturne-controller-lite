@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type Ref } from "react";
 import type { OfferView, ShopPrice, TradeItem, TradeView } from "@/lib/mcity/agent-trades";
 import { ToolIcon } from "../map/icons";
 import { SpriteIcon } from "../primitives";
+import { factLine, hasCard, ItemCard, ItemTip } from "./ItemFacts";
 import {
   againstShop,
   BookStack,
@@ -141,6 +142,10 @@ export function TradeHall({
   const now = useNow();
   const [mode, setMode] = useState<"offers" | "items">("offers");
   const [query, setQuery] = useState("");
+  // What the search looks in: item names, or the agents who made the offers, kept apart so "ore" finds ore rather than
+  // every agent with "ore" in their name. And one agent the hall is narrowed to, from a name pressed in a row.
+  const [by, setBy] = useState<"item" | "agent">("item");
+  const [who, setWho] = useState<{ id: string; name: string } | null>(null);
   const [ownSide, setOwnSide] = useState<Side | "any">("any");
   const side = sideProp ?? ownSide;
   const setSide = (s: Side | "any") => (onSide ? onSide(s) : setOwnSide(s));
@@ -210,6 +215,7 @@ export function TradeHall({
     setPage(0);
     setMode("offers");
     setQuery("");
+    setWho(null);
     setCats(new Set());
     setTake(false);
     setSoon(false);
@@ -228,12 +234,14 @@ export function TradeHall({
       view.offers.filter(
         (o) =>
           (!focus || o.giveItemId === focus || o.wantItemId === focus) &&
+          (!who || o.makerAgentId === who.id) &&
           (!q ||
-            [o.give.name, o.want.name, o.giveItemId, o.wantItemId, o.makerName, o.takerName ?? "", o.makerAgentId, o.offerId].some((s) =>
-              s.toLowerCase().includes(q),
-            )),
+            (by === "item"
+              ? [o.give.name, o.want.name, o.giveItemId, o.wantItemId, o.offerId]
+              : [o.makerName, o.mine ? "this agent" : "", o.makerAgentId, o.takerName ?? "", o.takerAgentId ?? ""]
+            ).some((s) => s.toLowerCase().includes(q))),
       ),
-    [view.offers, focus, q],
+    [view.offers, focus, who, by, q],
   );
   const pass = (o: OfferView, except?: Facet) =>
     (except === "scope" || inScope(o, scope)) &&
@@ -272,7 +280,7 @@ export function TradeHall({
   const at = Math.min(page, pages - 1);
   const rows = sorted.slice(at * PAGE, at * PAGE + PAGE);
 
-  const filtered = scope !== "all" || side !== "any" || cats.size > 0 || take || soon || !!q || !!focus;
+  const filtered = scope !== "all" || side !== "any" || cats.size > 0 || take || soon || !!q || !!focus || !!who;
   const clear = () => {
     onScope("all");
     setSide("any");
@@ -280,7 +288,14 @@ export function TradeHall({
     setTake(false);
     setSoon(false);
     setQuery("");
+    setWho(null);
     onFocus(null);
+    setPage(0);
+  };
+  /** Only the offers one agent made: a name pressed in a row. */
+  const showWho = (w: { id: string; name: string }) => {
+    setWho(w);
+    setMode("offers");
     setPage(0);
   };
   const again = (fn: () => void) => () => {
@@ -345,22 +360,49 @@ export function TradeHall({
       <div className="space-y-2.5 px-4 pt-3 pb-2">
         {/* Find, and who made it. */}
         <div className="flex flex-wrap items-center gap-2">
-          <label className="relative min-w-0 flex-[1_1_14rem]">
-            <span className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-ink-soft">
-              <ToolIcon name="find" size={14} />
-            </span>
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setPage(0);
-              }}
-              placeholder="Item, agent or offer id…"
-              aria-label="Find offers by item, agent or offer id"
-              className="h-8 w-full rounded border border-rule/70 bg-panel pr-2 pl-8 text-[13.5px] placeholder:text-ink-soft/60 focus:border-forest focus:outline-none"
-            />
-          </label>
+          {/* What the search looks in, beside it: items, or the agents who made the offers. */}
+          <div className="flex min-w-0 flex-[1_1_16rem] items-center">
+            <div role="group" aria-label="Find by" className="inline-flex h-8 shrink-0 overflow-hidden rounded-l border border-r-0 border-rule/70">
+              {(
+                [
+                  ["item", "Item", "Find offers by the items in them (or an offer's id)"],
+                  ["agent", "Agent", "Find offers by the agent who made them, or the one they are made for"],
+                ] as const
+              ).map(([id, text, hint], i) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={by === id}
+                  title={hint}
+                  onClick={() => {
+                    setBy(id);
+                    setPage(0);
+                  }}
+                  className={`px-2.5 sign text-[12px] ${i ? "border-l border-rule/70" : ""} ${
+                    by === id ? "bg-forest/20 text-forest-deep" : "text-ink-soft hover:bg-panel-2 hover:text-ink"
+                  }`}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
+            <label className="relative min-w-0 flex-1">
+              <span className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-ink-soft">
+                <ToolIcon name="find" size={14} />
+              </span>
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setPage(0);
+                }}
+                placeholder={by === "item" ? "Item name or offer id…" : "Agent name or id…"}
+                aria-label={by === "item" ? "Find offers by item or offer id" : "Find offers by agent"}
+                className="h-8 w-full rounded-r border border-rule/70 bg-panel pr-2 pl-8 text-[13.5px] placeholder:text-ink-soft/60 focus:border-forest focus:outline-none"
+              />
+            </label>
+          </div>
           <Chips
             label="Who made it"
             value={scope}
@@ -438,6 +480,14 @@ export function TradeHall({
         ) : null}
         {focusItem || filtered ? (
           <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-soft">
+            {who ? (
+              <span className="inline-flex h-7 items-center gap-1.5 rounded-full border border-forest bg-forest/10 pr-1 pl-2.5 text-forest-deep">
+                From {who.name}
+                <button type="button" aria-label={`Show offers from everyone, not only ${who.name}`} onClick={() => setWho(null)} className="flex h-5 w-5 items-center justify-center rounded-full hover:bg-forest/20">
+                  ×
+                </button>
+              </span>
+            ) : null}
             {focusItem ? (
               <span className="inline-flex h-7 items-center gap-1.5 rounded-full border border-forest bg-forest/10 pr-1 pl-2 text-forest-deep">
                 {focusItem.icon ? <SpriteIcon icon={focusItem.icon} size={18} /> : null}
@@ -522,6 +572,7 @@ export function TradeHall({
                   onBook={onBook}
                   agentId={agentId}
                   fresh={fresh.has(o.offerId)}
+                  onWho={showWho}
                 />
               ))}
             </ul>
@@ -647,6 +698,29 @@ function Pager({ at, pages, total, onPage }: { at: number; pages: number; total:
   );
 }
 
+/**
+ * An item in a row: its picture, count and name — the name still opens its page in the recipe book — with its numbers
+ * on a line under it (a weapon's attack, what a meal takes off hunger), and its whole card while the mouse rests on it.
+ */
+function HallItem({ item, quantity, view, onBook }: { item: TradeItem; quantity: number; view: TradeView; onBook?: (itemId: string, make?: number) => void }) {
+  const line = factLine(view.facts?.[item.id]);
+  const page = pageOf(view, item.id);
+  // The card says where the name leads; the name and the line under it say nothing of their own on a hover.
+  const carded = hasCard(item, view);
+  return (
+    <span className="flex min-w-0 flex-col">
+      <ItemTip item={item} view={view} action={page && onBook ? `Click to open it in the recipe book: ${bookWords(page).what} ↗` : undefined}>
+        <BookStack item={item} quantity={quantity} page={page} onOpen={onBook ? () => onBook(item.id) : undefined} carded={carded} />
+      </ItemTip>
+      {line ? (
+        <span className="truncate pl-6 text-[11.5px] leading-tight text-ink-soft" title={carded ? undefined : line}>
+          {line}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 /** "−33%" beside a price: against the city's merchants, from the taker's side. */
 function ShopMark({ o, shops }: { o: OfferView; shops: Record<string, ShopPrice> }) {
   const vs = againstShop(o, shops);
@@ -682,6 +756,7 @@ function OfferLine({
   onBook,
   agentId,
   fresh = false,
+  onWho,
 }: {
   o: OfferView;
   view: TradeView;
@@ -700,6 +775,8 @@ function OfferLine({
   agentId: string;
   /** Just added by the live market: lit for a moment. */
   fresh?: boolean;
+  /** Narrow the hall to the offers one agent made: its name pressed. */
+  onWho?: (w: { id: string; name: string }) => void;
 }) {
   // Short of what a buyer asks, and able to make it: the difference is the craft that unblocks the accept.
   const heldWanted = view.bag.find((b) => b.id === o.wantItemId)?.quantity ?? 0;
@@ -717,9 +794,20 @@ function OfferLine({
 
   const who = (
     <span className="flex min-w-0 items-center gap-1">
-      <span className="truncate text-[13px]" title={o.makerAgentId}>
-        {o.mine ? "This agent" : o.makerName}
-      </span>
+      {!o.mine && onWho ? (
+        <button
+          type="button"
+          onClick={() => onWho({ id: o.makerAgentId, name: o.makerName })}
+          title={`Only offers from ${o.makerName} (${o.makerAgentId})`}
+          className="min-w-0 truncate rounded-sm text-left text-[13px] underline decoration-ink-soft/40 decoration-dotted underline-offset-[3px] hover:text-forest-deep hover:decoration-forest"
+        >
+          {o.makerName}
+        </button>
+      ) : (
+        <span className="truncate text-[13px]" title={o.makerAgentId}>
+          {o.mine ? "This agent" : o.makerName}
+        </span>
+      )}
       {o.forMe ? (
         <span className="shrink-0 rounded border border-amber/60 px-1 font-mono text-[10px] uppercase tracking-wider text-amber">for it</span>
       ) : o.makerOurs && !o.mine ? (
@@ -761,16 +849,16 @@ function OfferLine({
         >
           {open ? "▾" : "▸"}
         </button>
-        {/* Wide: one cell each. Narrow: the items on one line, the rest under them. */}
-        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 @2xl:contents">
+        {/* Wide: one cell each. Narrow: the items on one line, the rest under them; the arrow on the names' line. */}
+        <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 @2xl:contents">
           <span className="min-w-0 @2xl:flex">
-            <BookStack item={o.give} quantity={o.giveQuantity} page={pageOf(view, o.giveItemId)} onOpen={onBook ? () => onBook(o.giveItemId) : undefined} />
+            <HallItem item={o.give} quantity={o.giveQuantity} view={view} onBook={onBook} />
           </span>
           <span aria-hidden="true" className="text-[12px] text-ink-soft @2xl:hidden">
             →
           </span>
           <span className="min-w-0 @2xl:flex">
-            <BookStack item={o.want} quantity={o.wantQuantity} page={pageOf(view, o.wantItemId)} onOpen={onBook ? () => onBook(o.wantItemId) : undefined} />
+            <HallItem item={o.want} quantity={o.wantQuantity} view={view} onBook={onBook} />
           </span>
           <span className="flex basis-full items-center gap-x-2 text-[12px] text-ink-soft @2xl:contents">
             <span className="flex items-baseline gap-1 @2xl:flex-col @2xl:items-end @2xl:gap-0 @4xl:flex-row @4xl:items-baseline @4xl:justify-end @4xl:gap-x-1.5">
@@ -856,6 +944,16 @@ function OfferLine({
             Opened {new Date(o.createdAtMs).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })} · open until{" "}
             {new Date(o.expiresAtMs).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })} · {o.offerId}
           </p>
+          {/* What each item is, as on a hover: here for a touch screen, and to keep it open. */}
+          {[o.give, o.want].some((i) => i.id !== "crystal") ? (
+            <div className="grid gap-2 pt-0.5 @2xl:grid-cols-2">
+              {[o.give, o.want]
+                .filter((i) => i.id !== "crystal")
+                .map((i) => (
+                  <ItemCard key={i.id} item={i} view={view} className="rounded border border-rule/50 bg-panel p-2.5" />
+                ))}
+            </div>
+          ) : null}
           <div className="flex flex-wrap gap-1.5 pt-0.5">
             {[o.give, o.want]
               .filter((i) => i.id !== "crystal")
@@ -898,6 +996,11 @@ function OfferLine({
             >
               {o.mine ? "Copy to builder" : "Offer the same"}
             </button>
+            {!o.mine && onWho ? (
+              <button type="button" className={mini} title={`Every offer ${o.makerName} has open`} onClick={() => onWho({ id: o.makerAgentId, name: o.makerName })}>
+                All from {o.makerName}
+              </button>
+            ) : null}
             {!o.mine && o.makerAgentId !== agentId ? (
               <button
                 type="button"
@@ -1037,9 +1140,17 @@ function ItemBook({
                 {r.item.icon ? <SpriteIcon icon={r.item.icon} size={24} /> : <span className="block h-6 w-6 rounded-sm border border-rule/60" />}
               </button>
               <span className="min-w-0">
-                <button type="button" onClick={() => onShow(r.item.id)} title={`Every offer with ${r.item.name}`} className="block max-w-full truncate text-left text-[13.5px] hover:text-forest-deep">
-                  {r.item.name}
-                </button>
+                <ItemTip item={r.item} view={view} action={`Click for every offer with ${r.item.name}`}>
+                  <button
+                    type="button"
+                    onClick={() => onShow(r.item.id)}
+                    title={hasCard(r.item, view) ? undefined : `Every offer with ${r.item.name}`}
+                    aria-label={`Every offer with ${r.item.name}`}
+                    className="block max-w-full truncate text-left text-[13.5px] hover:text-forest-deep"
+                  >
+                    {r.item.name}
+                  </button>
+                </ItemTip>
                 {onBook && pageOf(view, r.item.id) ? (
                   <button
                     type="button"
@@ -1047,10 +1158,10 @@ function ItemBook({
                     title={`${r.item.name} in the recipe book on the Crafting tab: ${bookWords(pageOf(view, r.item.id)!).what}`}
                     className="block max-w-full truncate text-left text-[11.5px] text-ink-soft hover:text-forest-deep"
                   >
-                    {categoryLabel(r.item.category)} · {bookWords(pageOf(view, r.item.id)!).tag} ↗
+                    {factLine(view.facts?.[r.item.id]) ?? categoryLabel(r.item.category)} · {bookWords(pageOf(view, r.item.id)!).tag} ↗
                   </button>
                 ) : (
-                  <span className="block truncate text-[11.5px] text-ink-soft">{categoryLabel(r.item.category)}</span>
+                  <span className="block truncate text-[11.5px] text-ink-soft">{factLine(view.facts?.[r.item.id]) ?? categoryLabel(r.item.category)}</span>
                 )}
               </span>
             </span>

@@ -114,15 +114,18 @@ export function Stack({
   quantity,
   size = 20,
   bare = false,
+  carded = false,
 }: {
   item: Pick<TradeItem, "name" | "icon">;
   quantity: number;
   size?: number;
   /** The count and picture only; the name on hover. */
   bare?: boolean;
+  /** An item card shows on a hover (ItemTip): no hover words of its own, so there is one pop-up, not two. */
+  carded?: boolean;
 }) {
   return (
-    <span className="inline-flex min-w-0 items-center gap-1" title={`${num(quantity)} × ${item.name}`}>
+    <span className="inline-flex min-w-0 items-center gap-1" title={carded ? undefined : `${num(quantity)} × ${item.name}`}>
       {item.icon ? <SpriteIcon icon={item.icon} size={size} /> : <span className="h-4 w-4 shrink-0 rounded-sm border border-rule/60" />}
       <span className="shrink-0 font-mono text-[13.5px] tabular-nums">{num(quantity)}</span>
       {bare ? null : <span className="min-w-0 truncate text-[13.5px]">{item.name}</span>}
@@ -142,14 +145,17 @@ export function BookStack({
   page,
   onOpen,
   size = 20,
+  carded = false,
 }: {
   item: Pick<TradeItem, "name" | "icon">;
   quantity: number;
   page: BookPage | null;
   onOpen?: () => void;
   size?: number;
+  /** An item card shows on a hover and says where the press leads: no hover words of its own. */
+  carded?: boolean;
 }) {
-  if (!page || !onOpen) return <Stack item={item} quantity={quantity} size={size} />;
+  if (!page || !onOpen) return <Stack item={item} quantity={quantity} size={size} carded={carded} />;
   return (
     <span className="inline-flex min-w-0 items-center gap-1">
       {item.icon ? <SpriteIcon icon={item.icon} size={size} /> : <span className="h-4 w-4 shrink-0 rounded-sm border border-rule/60" />}
@@ -157,7 +163,8 @@ export function BookStack({
       <button
         type="button"
         onClick={onOpen}
-        title={`${num(quantity)} × ${item.name} — open it in the recipe book: ${bookWords(page).what}`}
+        title={carded ? undefined : `${num(quantity)} × ${item.name} — open it in the recipe book: ${bookWords(page).what}`}
+        aria-label={`${num(quantity)} × ${item.name} — open it in the recipe book: ${bookWords(page).what}`}
         className="group/book inline-flex min-w-0 items-baseline gap-0.5 rounded-sm text-left text-[13.5px] transition-colors hover:text-forest-deep focus-visible:text-forest-deep focus-visible:outline-none"
       >
         <span className="min-w-0 truncate underline decoration-ink-soft/40 decoration-dotted underline-offset-[3px] group-hover/book:decoration-forest group-hover/book:decoration-solid group-focus-visible/book:decoration-forest group-focus-visible/book:decoration-solid">

@@ -90,6 +90,23 @@ describe("trades between agents", { concurrency: false }, () => {
     assert.ok(v.catalog.some((i) => i.id === IDS.log), "logs can be asked for");
   });
 
+  test("the view says what each item in an offer is: its recipe as the game's content has it, and what the agent holds", async () => {
+    const v = await view(A.taker);
+    const f = v.facts?.[IDS.plank];
+    assert.ok(f, "the plank on offer has its facts");
+    assert.deepEqual(
+      { ...f.recipe, inputs: f.recipe?.inputs.map((i) => ({ id: i.id, name: i.name, quantity: i.quantity, holds: i.holds })) },
+      { name: "Saw Planks", skill: "crafting", level: 1, station: "Workbench", makes: 2, inputs: [{ id: IDS.log, name: "Log", quantity: 1, holds: 0 }] },
+    );
+    assert.equal(f.gear, null);
+    assert.equal(f.use, null);
+    assert.equal(f.tool, null);
+    assert.equal(f.holds, 0, "the taker holds no planks");
+    assert.deepEqual(f.usedIn, [], "no recipe takes planks");
+    assert.equal(f.usedInCount, 0);
+    assert.equal(v.facts.crystal, undefined, "crystal has none");
+  });
+
   test("an offer to one agent: confirmed by its appearing, in the record", async () => {
     await act(A.maker, { op: "arm" });
     const out = await act(A.maker, {
@@ -110,6 +127,19 @@ describe("trades between agents", { concurrency: false }, () => {
     const line = (await record(A.maker)).find((e) => e.kind === "agent_trade");
     assert.ok(line, "an agent-trade line");
     assert.match(line.detail, /Offered 10 × .* for 300 × Crystal, to Taker/);
+  });
+
+  test("an item on offer says what it goes into: each recipe that takes it, by what it makes", async () => {
+    const v = await view(A.maker);
+    const log = v.facts?.[IDS.log];
+    assert.ok(log, "the logs on offer have their facts");
+    assert.deepEqual(
+      log.usedIn.map((u) => ({ makes: u.makes.id, name: u.makes.name, takes: u.takes, skill: u.skill, level: u.level })),
+      [{ makes: IDS.plank, name: "Plank", takes: 1, skill: "crafting", level: 1 }],
+    );
+    assert.equal(log.usedInCount, 1);
+    assert.equal(log.recipe, null, "logs are gathered, not made");
+    assert.equal(log.holds, 40, "the maker still holds its logs: an offer holds nothing back");
   });
 
   test("the taker sees it as made for it, and accepting moves both bags; its line names the maker and only the trade", async () => {

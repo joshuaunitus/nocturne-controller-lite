@@ -443,7 +443,44 @@ export interface TradeView {
    * Items with none of them are left out.
    */
   book: Record<string, BookPage>;
+  /** What each item in the offers is, by id, for the hall's rows and cards (crystal has none). */
+  facts: Record<string, ItemFacts>;
 }
+
+/**
+ * What an item is, so the hall can say it without a trip to another tab: what goes into it, the numbers on weapons and
+ * armour, what food and medicine do. All of it is the game's static content: the same fields the Inventory tab and the
+ * recipe book read.
+ */
+export interface ItemFacts {
+  /** Worn gear: the slot, what it adds, and the skill level that wears it. */
+  gear: { slot: string; skill: string; level: number; attack: number; defence: number; ranged: number; vitality: number } | null;
+  /** Eaten or used: the health it gives back and the hunger it takes off. Null for neither. */
+  use: { health: number; hunger: number } | null;
+  /** A gathering tool: percent added to work and to yield, percent a use wears it out, and the level it works from. */
+  tool: { skill: string; level: number; work: number; yield: number; wear: number } | null;
+  /** The recipe the book shows for it, one level down: what goes in, how many it makes, and what it takes. */
+  recipe: {
+    name: string;
+    skill: string;
+    level: number;
+    /** The workstation it is made at, by name; null for none. */
+    station: string | null;
+    makes: number;
+    inputs: (TradeItem & { quantity: number; holds: number })[];
+  } | null;
+  /** What it is made into: a few of the recipes that take it (the least level first), each by what it makes. */
+  usedIn: { makes: TradeItem; takes: number; skill: string; level: number }[];
+  /** How many recipes take it in all; more than `usedIn` lists when it goes into many. */
+  usedInCount: number;
+  /** How many this agent carries in its bag. */
+  holds: number;
+}
+
+/** The recipes an item card lists as what the item goes into; the rest are counted. */
+const USES_SHOWN = 5;
+/** Each item's recipes that take it, worked out once a version of the game's content. */
+const usesOf = new WeakMap<object, Map<string, { id: string; name: string; skill: string; requiredLevel: number; inputs: { itemId: string; quantity: number }[]; outputs: { itemId: string; quantity: number }[] }[]>>();
 
 /** Where an item is found in the recipe book. */
 export interface BookPage {
@@ -519,7 +556,78 @@ export async function buildTradeView(agentId: string): Promise<TradeView> {
       .map((id) => ({ id, name: names.get(id) ?? id, inControl: inControl(id) }))
       .sort((a, b) => a.name.localeCompare(b.name)),
     book: bookPages(content),
+    facts: itemFacts(
+      offers.flatMap((o) => [o.giveItemId, o.wantItemId]),
+      content,
+      index,
+      bookPages(content),
+      inventory.inventory,
+      item,
+    ),
   };
+}
+
+/** Each item's facts (TradeView.facts), for the ids given: every item in the offers, crystal aside. */
+function itemFacts(
+  ids: string[],
+  content: Awaited<ReturnType<typeof getStaticWorld>>["content"],
+  index: Awaited<ReturnType<typeof getStaticWorld>>["index"],
+  book: Record<string, BookPage>,
+  held: Record<string, number>,
+  item: (id: string) => TradeItem,
+): Record<string, ItemFacts> {
+  const stations = new Map(content.workstationTypes.map((w) => [w.id, w.name]));
+  let uses = usesOf.get(content);
+  if (!uses) {
+    uses = new Map();
+    for (const r of content.recipes)
+      for (const i of r.inputs) {
+        const made = r.outputs[0]?.itemId;
+        // A recipe once per item it takes, and none that makes something no longer in play.
+        if (!made || index.items.get(made)?.dormant) continue;
+        const list = uses.get(i.itemId) ?? [];
+        if (!list.some((x) => x.id === r.id)) list.push(r);
+        uses.set(i.itemId, list);
+      }
+    for (const list of uses.values()) list.sort((a, b) => a.requiredLevel - b.requiredLevel || a.name.localeCompare(b.name));
+    usesOf.set(content, uses);
+  }
+  const out: Record<string, ItemFacts> = {};
+  for (const id of new Set(ids)) {
+    if (id === "crystal" || out[id]) continue;
+    const def = index.items.get(id);
+    const e = def?.equipment ?? null;
+    const c = def?.consumable ?? null;
+    const t = def?.tool ?? null;
+    const recipeId = book[id]?.recipeId ?? null;
+    const r = recipeId ? index.recipes.get(recipeId) : undefined;
+    out[id] = {
+      gear: e ? { slot: e.slot, skill: e.skill, level: e.requiredLevel, attack: e.attack, defence: e.defence, ranged: e.ranged, vitality: e.vitality } : null,
+      use: c && (c.healthRestore > 0 || c.hungerRestore > 0) ? { health: c.healthRestore, hunger: c.hungerRestore } : null,
+      tool: t
+        ? { skill: t.skill, level: t.requiredLevel, work: t.workBonusPercent, yield: t.outputBonusBasisPoints / 100, wear: t.wearChanceBasisPoints / 100 }
+        : null,
+      recipe: r
+        ? {
+            name: r.name,
+            skill: r.skill,
+            level: r.requiredLevel,
+            station: r.workstationType ? (stations.get(r.workstationType) ?? titleCase(r.workstationType)) : null,
+            makes: r.outputs.find((o) => o.itemId === id)?.quantity ?? r.outputs[0]?.quantity ?? 1,
+            inputs: r.inputs.map((i) => ({ ...item(i.itemId), quantity: i.quantity, holds: held[i.itemId] ?? 0 })),
+          }
+        : null,
+      usedIn: (uses.get(id) ?? []).slice(0, USES_SHOWN).map((u) => ({
+        makes: item(u.outputs[0].itemId),
+        takes: u.inputs.find((i) => i.itemId === id)?.quantity ?? 0,
+        skill: u.skill,
+        level: u.requiredLevel,
+      })),
+      usedInCount: uses.get(id)?.length ?? 0,
+      holds: held[id] ?? 0,
+    };
+  }
+  return out;
 }
 
 /** Each item's page in the recipe book, worked out once a version of the game's content. */
