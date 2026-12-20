@@ -12,6 +12,10 @@ import { LineBadge } from "../primitives";
  * lines, and "…" for any more. A building is one press from anywhere: out of
  * where it is, over by train, in at the door.
  *
+ * Districts can be starred too (2026-12-20). They come first, each with its
+ * line's badge and in sign lettering like Travel's; the places follow after a
+ * rule, with their stars.
+ *
  * It was a panel at the foot of the left column, half a screen tall, with
  * every building in it twice.
  */
@@ -33,6 +37,17 @@ function placeAction(p: Place): Record<string, unknown> {
   if (p.inside) return { kind: "go", districtId: p.district, insideId: p.inside };
   return p.via ? { kind: "go", districtId: p.via, areaId: p.id } : { kind: "move_to", destination: { areaId: p.id } };
 }
+
+const isDistrict = (key: string) => key.startsWith("district:");
+
+/**
+ * A district starred under Travel is kept as `travel:<id>`. The pinned buttons
+ * of the first versions (0.1.0 to 0.1.2) kept districts as `district:<id>`,
+ * often many an agent. Those are left where they are, unshown, so the bar's
+ * districts start from none rather than all at once.
+ */
+const TRAVEL_PIN = "travel:";
+const travelPin = (key: string) => TRAVEL_PIN + key.slice("district:".length);
 
 const districtStop = (d: DistrictStop): Stop => ({
   key: `district:${d.id}`,
@@ -61,6 +76,8 @@ const SHEET =
 /** The "…" at the end of the second line, and the gap between two favourites. */
 const MORE_W = 34;
 const GAP = 6;
+/** The rule between the districts and the places, where the bar has both. */
+const RULE = null;
 
 /** How many fit on two lines of a width, leaving room for the "…" when they don't all. */
 function fitTwoLines(widths: number[], width: number): number {
@@ -120,12 +137,27 @@ export function GoTo({
   // Favourites were kept under the game's areas, where a building had two: either finds it.
   const placeOf = useMemo(() => new Map(places.flatMap((p) => [p.id, ...p.areaIds].map((id) => [`place:${id}`, `place:${p.id}`]))), [places]);
   const kept = useMemo(() => [...new Set(pins.map((k) => placeOf.get(k)).filter((k): k is string => !!k))], [pins, placeOf]);
+  const keptDistricts = useMemo(() => [...new Set(pins.filter((k) => k.startsWith(TRAVEL_PIN)).map((k) => `district:${k.slice(TRAVEL_PIN.length)}`))], [pins]);
+  const starred = useMemo(() => new Set([...keptDistricts, ...kept]), [keptDistricts, kept]);
   const here = line.find((d) => d.here) ?? null;
   // Indoors, the way out comes before them.
   const out = useMemo(() => (where.indoors && here?.action ? { ...districtStop(here), name: "Step outside" } : null), [where.indoors, here]);
-  const chips = useMemo(() => [...(out ? [out] : []), ...kept.map((k) => stops.get(k)).filter((s): s is Stop => !!s)], [out, kept, stops]);
+  // The districts first, the way out among them (it stands in for its own district's star); a rule; then the places.
+  const items = useMemo(() => {
+    const stopsOf = (keys: string[]) => keys.map((k) => stops.get(k)).filter((s): s is Stop => !!s);
+    const travel = [...(out ? [out] : []), ...stopsOf(keptDistricts.filter((k) => k !== out?.key))];
+    const move = stopsOf(kept);
+    return [...travel, ...(travel.length && move.length ? [RULE] : []), ...move];
+  }, [out, keptDistricts, kept, stops]);
+  const chips = items.filter((c): c is Stop => c !== RULE);
+  // Cut to two lines: never a rule at either end of what is shown, or of the rest.
+  const shown = items.slice(0, fits);
+  if (shown.at(-1) === RULE) shown.pop();
+  const rest = items.slice(fits);
+  if (rest[0] === RULE) rest.shift();
+  const more = rest.filter((c) => c !== RULE).length;
 
-  const names = chips.map((c) => c.name).join("|");
+  const names = items.map((c) => (c === RULE ? "rule" : `${c.key}=${c.name}`)).join("|");
   useLayoutEffect(() => {
     const el = room.current;
     if (!el) return;
@@ -198,9 +230,13 @@ export function GoTo({
   };
 
   const keep = (s: Stop) => {
-    const on = kept.includes(s.key);
+    const on = starred.has(s.key);
+    if (isDistrict(s.key)) {
+      const pin = travelPin(s.key);
+      onPins(on ? pins.filter((k) => k !== pin) : [...pins, pin]);
+    }
     // Off takes out every name it was kept under; whatever else is pinned stays.
-    onPins(on ? pins.filter((k) => placeOf.get(k) !== s.key) : [...pins, s.key]);
+    else onPins(on ? pins.filter((k) => placeOf.get(k) !== s.key) : [...pins, s.key]);
   };
 
   const keys = (e: KeyboardEvent) => {
@@ -221,7 +257,24 @@ export function GoTo({
 
   const off = disabled || busy !== null;
 
-  const row = (s: Stop, lit = false) => (
+  const star = (s: Stop) => {
+    const on = starred.has(s.key);
+    return (
+      <button
+        type="button"
+        onClick={() => keep(s)}
+        disabled={busy !== null}
+        aria-pressed={on}
+        aria-label={on ? `Take ${s.name} off the bar` : `Keep ${s.name} on the bar`}
+        title={on ? "Take it off the bar" : "Keep it on the bar"}
+        className={`flex h-7 w-7 shrink-0 items-center justify-center ${on ? "text-forest" : "text-ink-soft/40 hover:text-forest"}`}
+      >
+        <Star full={on} />
+      </button>
+    );
+  };
+
+  const row =(s: Stop, lit = false) => (
     <li key={s.key} className={`group flex items-center rounded ${lit ? "bg-forest/15" : "hover:bg-panel-2"}`}>
       <button
         type="button"
@@ -234,21 +287,7 @@ export function GoTo({
         <span className={`truncate ${s.here ? "text-forest-deep" : off ? "text-ink-soft" : ""}`}>{s.name}</span>
         <span className="ml-auto shrink-0 pl-1 font-mono text-[11.5px] tabular-nums text-ink-soft">{s.note}</span>
       </button>
-      {s.key.startsWith("place:") ? (
-        <button
-          type="button"
-          onClick={() => keep(s)}
-          disabled={busy !== null}
-          aria-pressed={kept.includes(s.key)}
-          aria-label={kept.includes(s.key) ? `Take ${s.name} off the bar` : `Keep ${s.name} on the bar`}
-          title={kept.includes(s.key) ? "Take it off the bar" : "Keep it on the bar"}
-          className={`flex h-7 w-7 shrink-0 items-center justify-center ${kept.includes(s.key) ? "text-forest" : "text-ink-soft/40 hover:text-forest"}`}
-        >
-          <Star full={kept.includes(s.key)} />
-        </button>
-      ) : (
-        <span className="w-7 shrink-0" />
-      )}
+      {star(s)}
     </li>
   );
 
@@ -282,31 +321,58 @@ export function GoTo({
     );
   };
 
-  const chip = (c: Stop) => (
-    <button
-      key={c.key}
-      type="button"
-      onClick={() => void go(c)}
-      disabled={off || !c.action}
-      title={c.key === out?.key ? `Out of ${where.name}, into ${c.district}` : c.here ? `It is at ${c.name}` : `Go to ${c.name}, in ${c.district}`}
-      className={`flex h-8 max-w-full items-center gap-1 whitespace-nowrap rounded border px-2 text-[13.5px] disabled:cursor-default ${
-        trip?.key === c.key
-          ? "animate-pulse border-amber text-amber"
-          : c.key === out?.key
-            ? "border-forest text-forest-deep disabled:opacity-50"
-            : c.here
-              ? "border-forest bg-forest/10 text-forest-deep"
-              : "border-rule enabled:hover:border-forest disabled:opacity-50"
-      }`}
-    >
-      {c.key === out?.key ? null : (
-        <span className="text-forest">
-          <Star full size={10} />
-        </span>
-      )}
-      <span className="truncate">{c.name}</span>
-    </button>
+  const chip = (c: Stop) => {
+    const isOut = c.key === out?.key;
+    // A district reads like Travel: its line's badge, in sign lettering. A place keeps its star.
+    const district = !isOut && isDistrict(c.key);
+    return (
+      <button
+        key={c.key}
+        type="button"
+        onClick={() => void go(c)}
+        disabled={off || !c.action}
+        title={
+          isOut
+            ? `Out of ${where.name}, into ${c.district}`
+            : district
+              ? c.here
+                ? `It is in ${c.name}`
+                : `Travel to ${c.name}`
+              : c.here
+                ? `It is at ${c.name}`
+                : `Go to ${c.name}, in ${c.district}`
+        }
+        className={`flex h-8 max-w-full items-center whitespace-nowrap rounded border disabled:cursor-default ${
+          district ? "sign gap-1.5 pl-1.5 pr-2 text-[13px]" : "gap-1 px-2 text-[13.5px]"
+        } ${
+          trip?.key === c.key
+            ? "animate-pulse border-amber text-amber"
+            : isOut
+              ? "border-forest text-forest-deep disabled:opacity-50"
+              : c.here
+                ? "border-forest bg-forest/10 text-forest-deep"
+                : "border-rule enabled:hover:border-forest disabled:opacity-50"
+        }`}
+      >
+        {isOut ? null : district ? (
+          <LineBadge district={c.district} size={16} title="" />
+        ) : (
+          <span className="text-forest">
+            <Star full size={10} />
+          </span>
+        )}
+        <span className="truncate">{c.name}</span>
+      </button>
+    );
+  };
+
+  /** Between the districts and the places. */
+  const rule = () => (
+    <span key="rule" aria-hidden="true" className="flex h-8 w-1.5 shrink-0 items-center justify-center">
+      <span className="h-5 w-px bg-rule" />
+    </span>
   );
+  const item = (c: Stop | typeof RULE) => (c === RULE ? rule() : chip(c));
 
   return (
     <section ref={box} aria-label="Go to" className="relative rounded-md border border-rule/70 bg-panel">
@@ -326,17 +392,17 @@ export function GoTo({
         {/* The favourites: two lines of them, and a press for the rest. */}
         <div ref={room} className="relative flex min-w-0 flex-1 flex-wrap content-start gap-1.5">
           {chips.length ? (
-            chips.slice(0, fits).map((c) => chip(c))
+            shown.map(item)
           ) : (
-            <p className="text-[13.5px] leading-8 text-ink-soft">Star a place under Move to keep it here.</p>
+            <p className="text-[13.5px] leading-8 text-ink-soft">Star a district under Travel, or a place under Move, to keep it here.</p>
           )}
-          {fits < chips.length ? (
+          {more ? (
             <button
               type="button"
               onClick={() => setOpen((o) => (o === "more" ? null : "more"))}
               aria-expanded={open === "more"}
-              aria-label={`${chips.length - fits} more favourites`}
-              title={`${chips.length - fits} more`}
+              aria-label={`${more} more favourites`}
+              title={`${more} more`}
               className={`flex h-8 items-center justify-center rounded border text-[16px] leading-none ${
                 open === "more" ? "border-forest bg-forest/10 text-forest-deep" : "border-rule text-ink-soft hover:border-forest hover:text-ink"
               }`}
@@ -347,32 +413,35 @@ export function GoTo({
           ) : null}
           {/* Every one of them laid out unseen, to know how wide each is. */}
           <div ref={ruler} aria-hidden="true" inert className="invisible absolute left-0 top-0 h-0 w-full overflow-hidden">
-            <div className="flex w-max gap-1.5">{chips.map((c) => chip(c))}</div>
+            <div className="flex w-max gap-1.5">{items.map(item)}</div>
           </div>
         </div>
       </div>
 
-      {open === "more" && fits < chips.length ? <div className={`${SHEET} flex flex-wrap gap-1.5 sm:left-auto sm:max-w-md`}>{chips.slice(fits).map((c) => chip(c))}</div> : null}
+      {open === "more" && more ? <div className={`${SHEET} flex flex-wrap gap-1.5 sm:left-auto sm:max-w-md`}>{rest.map(item)}</div> : null}
 
       {open === "districts" ? (
         <div className={`${SHEET} grid grid-cols-2 gap-1 sm:grid-cols-3`}>
           {line.map((d) => {
             const s = stops.get(`district:${d.id}`)!;
             return (
-              <button
+              <div
                 key={d.id}
-                type="button"
-                onClick={() => void go(s)}
-                disabled={off || !d.action}
-                aria-current={d.here ? "location" : undefined}
-                title={d.here ? (where.indoors ? `Step outside, into ${d.name}` : `It is in ${d.name}`) : `Travel to ${d.name}`}
-                className={`flex h-9 min-w-0 items-center gap-2 rounded border px-2 text-left text-[14px] disabled:cursor-default ${
-                  d.here ? "border-forest bg-forest/10 text-forest-deep" : "border-transparent enabled:hover:border-rule enabled:hover:bg-panel-2 disabled:opacity-50"
-                }`}
+                className={`flex h-9 min-w-0 items-center rounded border ${d.here ? "border-forest bg-forest/10" : "border-transparent hover:border-rule hover:bg-panel-2"}`}
               >
-                <LineBadge district={d.name} size={18} />
-                <span className="truncate">{d.name}</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => void go(s)}
+                  disabled={off || !d.action}
+                  aria-current={d.here ? "location" : undefined}
+                  title={d.here ? (where.indoors ? `Step outside, into ${d.name}` : `It is in ${d.name}`) : `Travel to ${d.name}`}
+                  className={`flex h-full min-w-0 flex-1 items-center gap-2 pl-2 text-left text-[14px] disabled:cursor-default ${d.here ? "text-forest-deep" : "disabled:opacity-50"}`}
+                >
+                  <LineBadge district={d.name} size={18} />
+                  <span className="truncate">{d.name}</span>
+                </button>
+                {star(s)}
+              </div>
             );
           })}
         </div>
