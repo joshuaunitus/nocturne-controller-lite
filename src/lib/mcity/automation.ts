@@ -45,6 +45,7 @@ import { agentLists } from "./persist";
 import { heldAction, safetyHold, type SafetyHold } from "./safety-stop";
 import { shared } from "./shared";
 import { letGo, ownerOf } from "./ownership";
+import { easiestSpace, onFoot } from "./landing";
 import { districtOf } from "./places";
 import { msUntilSetOff, trainHolding } from "./train";
 import { benchOf, travelBeatsWalking, walkOverIsShorter } from "./travel";
@@ -1400,7 +1401,7 @@ async function runPass(agentId: string): Promise<void> {
       const wanted = progression.capabilities.sources.find((src) => src.sourceId === after);
       recalled = pinnedHere || (!!wanted && freeHere(wanted, progression.agent.position).length > 0);
       if (recalled) {
-        strayed.set(agentId, { spaceId: here, untilMs: Date.now() + STRAYED_MS });
+        keepTo(agentId, here, STRAYED_MS);
       } else if (!walkOverIsShorter((await getStaticWorld()).world, progression.agent.position, headedTo!)) {
         startHop(agentId, rule, label, headed);
         actedThisTick = true;
@@ -1428,9 +1429,8 @@ async function runPass(agentId: string): Promise<void> {
       break;
     }
 
-    // Sent away from here before: only the nodes here count, and the nearest is named.
-    const stray = strayed.get(agentId);
-    const staying = stray?.spaceId === here && Date.now() < stray.untilMs;
+    // Just landed here, or sent away from here before: only the nodes here count, and the nearest is named.
+    const staying = keptTo(agentId, here);
     if (staying) await knowNodePlaces(agentId);
     const free = (src: Source) => (staying ? freeHere(src, progression.agent.position) : src.availableNodeIds);
 
@@ -1471,8 +1471,11 @@ async function runPass(agentId: string): Promise<void> {
       (free(current).length > 0 || !anyFree);
     const after = chosen.findIndex((src) => src.sourceId === turn?.sourceId);
     const turns = chosen.map((_, i) => chosen[(after + 1 + i) % chosen.length]);
+    // The most room here; with none here at all, the most anywhere.
+    const roomier = (x: Source, y: Source) =>
+      (free(y).length - free(x).length || y.availableNodeIds.length - x.availableNodeIds.length) > 0 ? y : x;
     const pick = !chosen.length
-      ? sources.reduce((x, y) => (free(y).length > free(x).length ? y : x))
+      ? sources.reduce(roomier)
       : keepGoing
         ? current
         : (turns.find((src) => free(src).length > 0) ?? turns[0]);
@@ -1487,7 +1490,7 @@ async function runPass(agentId: string): Promise<void> {
     }
 
     // Its nodes are all in another district: hop there first.
-    const away = await awayFrom(agentId, progression.agent.position, pick.nodeIds);
+    const away = await awayFrom(agentId, progression.agent.position, pick.nodeIds, pick.availableNodeIds);
     if (away) {
       startHop(agentId, rule, label, away);
       actedThisTick = true;
@@ -1505,7 +1508,7 @@ async function runPass(agentId: string): Promise<void> {
     const orderedAt = Date.now();
     try {
       // The node just worked is spent and a free one is near: that one, not the wait.
-      const nodeId = freeNodeNear(agentId, pick, progression.agent.position) ?? (staying ? (free(pick)[0] ?? null) : null);
+      const nodeId = freeNodeNear(agentId, pick, progression.agent.position) ?? (staying ? await nodeToName(agentId, pick, progression.agent.position) : null);
       const outcome = await submitAction(
         agentId,
         nodeId ? { kind: "gather", sourceId: pick.sourceId, nodeId } : { kind: "gather", sourceId: pick.sourceId },
@@ -2479,8 +2482,7 @@ async function knowNodePlaces(agentId: string): Promise<void> {
 }
 
 /**
- * Agents the game has sent to another district for a node with one free where
- * they stood, and where that was: there, the node is named for a while.
+ * Where an agent is kept to, and until when: there, the node is named.
  *
  * Asked for a source alone, the game has chosen the node since October. Since
  * the world grew on 2026-12-04 it may choose one in another district. An agent
@@ -2488,39 +2490,78 @@ async function knowNodePlaces(agentId: string): Promise<void> {
  * tree in another forest, taken there by district travel, brought back by its
  * zone, and sent off again, every eight seconds; another, fishing, went from
  * Central to Bison Valley and back.
+ *
+ * Sent away with one free where it stood, an agent is kept there for a good
+ * while. Just landed from travel, for a minute: it comes down on a mine's way
+ * out, a step from being outside, where nothing shows that it was ever in.
+ * An agent taken to Copper Bison Miners Cave with plenty of cobalt free was
+ * sent to Portside's and was out before anything looked (2026-12-17).
  */
 const strayed = shared("automation-strayed", () => new Map<string, { spaceId: string; untilMs: number }>());
 const STRAYED_MS = 30 * 60_000;
+/** Time to walk in from where travel lands and be at work; the game's own choice does after that. */
+const LANDED_MS = 60_000;
+
+function keepTo(agentId: string, spaceId: string, ms: number): void {
+  const kept = strayed.get(agentId);
+  const untilMs = Date.now() + ms;
+  strayed.set(agentId, { spaceId, untilMs: kept?.spaceId === spaceId ? Math.max(kept.untilMs, untilMs) : untilMs });
+}
+
+function keptTo(agentId: string, spaceId: string): boolean {
+  const kept = strayed.get(agentId);
+  return kept?.spaceId === spaceId && Date.now() < kept.untilMs;
+}
 
 type Source = ProgressionResponse["capabilities"]["sources"][number];
 
-/** A source's free nodes in the space the agent stands in, nearest first. */
-function freeHere(source: Source, at: Position): string[] {
-  return source.availableNodeIds
-    .flatMap((id) => {
-      const p = nodePlaces.byId.get(id);
-      return p?.spaceId === at.spaceId ? [{ id, steps: Math.abs(p.x - at.x) + Math.abs(p.y - at.y) }] : [];
-    })
-    .sort((a, b) => a.steps - b.steps)
-    .map((n) => n.id);
+/** A source's free nodes in the space the agent stands in. */
+const freeHere = (source: Source, at: Position): string[] =>
+  source.availableNodeIds.filter((id) => nodePlaces.byId.get(id)?.spaceId === at.spaceId);
+
+/** Nodes named to our agents, to whom and when: a node is taken only on arrival, and until then still reads as free. */
+const namedNodes = shared("automation-named-nodes", () => new Map<string, { agentId: string; atMs: number }>());
+/** Long enough for the walk there; by then the game shows it taken. */
+const NAMED_MS = 30_000;
+
+/**
+ * The free node to name for a gather where the agent stands: the least walk
+ * away, and not one another of ours is walking to — sent off together, they
+ * land on the one tile, with the one nearest node. Null when none is free here.
+ */
+async function nodeToName(agentId: string, source: Source, at: Position): Promise<string | null> {
+  const free = freeHere(source, at);
+  if (!free.length) return null;
+  const walk = onFoot((await getStaticWorld()).world, at.spaceId, at);
+  const byWalk = free.map((id) => ({ id, steps: walk(nodePlaces.byId.get(id)!) })).sort((a, b) => (a.steps === b.steps ? 0 : a.steps - b.steps));
+  const now = Date.now();
+  for (const [id, n] of namedNodes) if (now - n.atMs > NAMED_MS) namedNodes.delete(id);
+  const { id } = byWalk.find((n) => (namedNodes.get(n.id)?.agentId ?? agentId) === agentId) ?? byWalk[0];
+  namedNodes.set(id, { agentId, atMs: now });
+  return id;
 }
 
 /**
- * The space a source's nodes are in, when none is in this agent's district;
- * else null. Null as well when one is close over the border, sooner walked to
- * than travelled to.
+ * The space to work a source in, when none of its nodes is in this agent's
+ * district; else null. Null as well when one is close over the border, sooner
+ * walked to than travelled to. Of several, the one with the least walk from
+ * where travel lands to a few free nodes: it was the first on the game's list,
+ * so always Copper Bison for ore and Ash Bison for wood.
  */
-async function awayFrom(agentId: string, at: Position, nodeIds: string[]): Promise<string | null> {
+async function awayFrom(agentId: string, at: Position, nodeIds: string[], freeIds: string[]): Promise<string | null> {
   if (!nodeIds.length) return null;
   await knowNodePlaces(agentId);
-  const places = nodeIds.flatMap((id) => nodePlaces.byId.get(id) ?? []);
+  const places = nodeIds.flatMap((id) => {
+    const p = nodePlaces.byId.get(id);
+    return p ? [{ id, ...p }] : [];
+  });
   const spaces = [...new Set(places.map((p) => p.spaceId))];
   if (!spaces.length) return null;
   const district = await districtOfSpace(at.spaceId);
   for (const s of spaces) if ((await districtOfSpace(s)) === district) return null;
   const { world } = await getStaticWorld();
   if (places.some((p) => walkOverIsShorter(world, at, p))) return null;
-  return spaces[0];
+  return easiestSpace(world, places, new Set(freeIds));
 }
 
 /** Off to another district for a gather, in the background; the next pass gathers there. */
@@ -2552,6 +2593,8 @@ function startHop(agentId: string, rule: string, label: string, toSpace: string,
       );
     }
     if (!ok) onFail?.();
+    // Off to a buyer, it is not there to work.
+    else if (rule !== "sell") keepTo(agentId, toSpace, LANDED_MS);
     record(
       agentId,
       rule,
@@ -2900,23 +2943,58 @@ const HOP_UNDER_WAY_MS = 8_000;
  *
  * Into or out of Volcano the train holds travel and walk alike, for minutes:
  * that is left to the game, so a later press still takes over at once.
+ *
+ * Not off anywhere, `action` is the gather to send: the same, with the node
+ * named when one is free where the agent stands.
  */
-export async function toNodes(agentId: string, action: Record<string, unknown>, again = true): Promise<string | null> {
+export async function toNodes(
+  agentId: string,
+  action: Record<string, unknown>,
+  again = true,
+): Promise<{ off: string } | { off: null; action: Record<string, unknown> }> {
   // Sent now, the gather would replace the travel and walk the whole way.
   if (hops.has(agentId)) await waitUntil(async () => !hops.has(agentId), HOP_UNDER_WAY_MS);
-  const { agent, capabilities } = await getProgression(agentId);
-  const nodeIds =
-    typeof action.nodeId === "string" ? [action.nodeId] : (capabilities.sources.find((s) => s.sourceId === action.sourceId)?.nodeIds ?? []);
-  const away = await awayFrom(agentId, agent.position, nodeIds);
-  if (!away) return null;
+  const read = await getProgression(agentId);
+  const at = read.agent.position;
+  const source = read.capabilities.sources.find((s) => s.sourceId === action.sourceId);
+  const named = typeof action.nodeId === "string" ? [action.nodeId] : null;
+  const away = await awayFrom(agentId, at, named ?? source?.nodeIds ?? [], named ?? source?.availableNodeIds ?? []);
+  if (!away) return { off: null, action: await withNode(agentId, action, read, at) };
   const { world } = await getStaticWorld();
   const routes = await getTransitRoutes().catch(() => []);
-  if (trainHolding(routes, districtAround(world, agent.position.spaceId), districtAround(world, away))) return null;
+  if (trainHolding(routes, districtAround(world, at.spaceId), districtAround(world, away))) return { off: null, action };
   // The switch set off while this was reading: from where that lands, then.
   if (again && hops.has(agentId)) return toNodes(agentId, action, false);
-  if (onTheWay(agentId)) return null;
-  goThen(agentId, world, away, { rule: "system", then: action });
-  return spaceName(world, away);
+  if (onTheWay(agentId)) return { off: null, action };
+  goThen(agentId, world, away, {
+    rule: "system",
+    then: action,
+    onArrival: async () => {
+      const now = await getProgression(agentId);
+      // A read can be some seconds old, from before the travel: from where that lands, then.
+      const entry = world.spaces.get(away)?.entry;
+      return withNode(agentId, action, now, now.agent.position.spaceId === away || !entry ? now.agent.position : { ...entry, spaceId: away });
+    },
+  });
+  return { off: spaceName(world, away) };
+}
+
+/**
+ * A gather sent by hand, with the nearest free node where the agent stands
+ * named. Sent the source alone, the game may go to another district for it
+ * (see strayed), and the switches, kept off for the 25 s a press by hand gets,
+ * could not call the agent back. At one of the source's already, or walking to
+ * it, that one is named: taken by the agent itself, it is not among the free.
+ */
+async function withNode(agentId: string, action: Record<string, unknown>, read: ProgressionResponse, at: Position): Promise<Record<string, unknown>> {
+  const source = read.capabilities.sources.find((s) => s.sourceId === action.sourceId);
+  if (!source || typeof action.nodeId === "string") return action;
+  await knowNodePlaces(agentId);
+  const work = read.activeWork?.source_id === source.sourceId ? read.activeWork.node_id : null;
+  const nodeId = work && nodePlaces.byId.get(work)?.spaceId === at.spaceId ? work : await nodeToName(agentId, source, at);
+  if (!nodeId) return action;
+  keepTo(agentId, at.spaceId, LANDED_MS);
+  return { ...action, nodeId };
 }
 
 /** To a space in the background, the switches standing aside, and `then` on arrival — or from where it stands, when the way there fails. */
@@ -2924,12 +3002,25 @@ function goThen(
   agentId: string,
   world: WorldGeometry,
   spaceId: string,
-  { rule, then, onFail }: { rule: string; then?: Record<string, unknown>; onFail?: () => void },
+  {
+    rule,
+    then,
+    onArrival,
+    onFail,
+  }: {
+    rule: string;
+    then?: Record<string, unknown>;
+    /** `then` as it is best sent from there, when that is only known on arrival. */
+    onArrival?: () => Promise<Record<string, unknown>>;
+    onFail?: () => void;
+  },
 ): void {
   hops.set(agentId, Date.now());
   void (async () => {
+    let send = then;
     try {
       await goTo(agentId, world, spaceId);
+      if (onArrival) send = await onArrival().catch(() => then);
     } catch (err) {
       onFail?.();
       record(
@@ -2939,9 +3030,9 @@ function goThen(
         `Could not reach ${spaceName(world, spaceId)} by district travel (${err instanceof Error ? err.message : "unknown"}); the game's walk it is.`,
       );
     }
-    if (!then) return;
+    if (!then || !send) return;
     noteAction(agentId);
-    await sendOnTrip(agentId, then, { confirm: false });
+    await sendOnTrip(agentId, send, { confirm: false });
     // Held until the game has it: a look in the gap would find the agent
     // idle and start something else.
     await waitUntil(async () => (await getContext(agentId)).agent.activeAction?.kind === then.kind, CRAFT_START_MS);
@@ -3194,7 +3285,7 @@ async function keepFood(
   const spots = await Promise.all(
     progression.capabilities.sources
       .filter((src) => src.failureReason === null && (index.sources.get(src.sourceId)?.outputs ?? []).some((o) => edible.has(o.itemId)))
-      .map(async (src) => ({ src, away: await awayFrom(agentId, here, [...(src.nodeIds ?? []), ...src.availableNodeIds]).catch(() => null) })),
+      .map(async (src) => ({ src, away: await awayFrom(agentId, here, [...new Set([...(src.nodeIds ?? []), ...src.availableNodeIds])], src.availableNodeIds).catch(() => null) })),
   );
   spots.sort((a, b) => Number(a.away !== null) - Number(b.away !== null) || b.src.availableNodeIds.length - a.src.availableNodeIds.length);
   const spot = spots[0]?.src;
@@ -3220,7 +3311,8 @@ async function keepFood(
   noteAction(agentId, "gather");
   const orderedAt = Date.now();
   try {
-    const outcome = await submitAction(agentId, { kind: "gather", sourceId: spot.sourceId }, { confirm: false });
+    const nodeId = keptTo(agentId, here.spaceId) ? await nodeToName(agentId, spot, here) : null;
+    const outcome = await submitAction(agentId, { kind: "gather", sourceId: spot.sourceId, ...(nodeId ? { nodeId } : {}) }, { confirm: false });
     if (outcome.status === "failed") record(agentId, "food", "note", `Could not fish: ${outcome.detail}`);
     else watchPull(agentId, orderedAt);
   } catch (err) {

@@ -44,7 +44,7 @@ export const isOpen = (g: Grid, x: number, y: number): boolean => {
 const key = (x: number, y: number) => `${x},${y}`;
 
 /** Tiles a walk between two takes over open ground: the game steps four ways. */
-const steps = (a: Cell, b: Cell): number => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+export const steps = (a: Cell, b: Cell): number => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 
 /**
  * Two agents in one column a row apart shove each other in turn — found by
@@ -77,6 +77,43 @@ export function reachableFrom(g: Grid, from: Cell): Set<string> {
     }
   }
   return seen;
+}
+
+/**
+ * Steps to walk from a tile to any other, four ways, round rivers and woods:
+ * Infinity where no walk leads. To something standing on a tile nothing walks
+ * on, the steps to the nearest tile beside it.
+ */
+export function walkFrom(g: Grid, from: Cell): (to: Cell) => number {
+  const { width: w, height: h } = g;
+  const far = new Int32Array(w * h).fill(-1);
+  const at = (x: number, y: number) => (x < 0 || y < 0 || x >= w || y >= h ? -1 : far[y * w + x]);
+  if (from.x >= 0 && from.y >= 0 && from.x < w && from.y < h) {
+    const queue = new Int32Array(w * h);
+    let head = 0;
+    let tail = 0;
+    const start = from.y * w + from.x;
+    far[start] = 0;
+    queue[tail++] = start;
+    while (head < tail) {
+      const i = queue[head++];
+      const x = i % w;
+      const y = (i - x) / w;
+      for (const [dx, dy] of DIRS) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h || far[ny * w + nx] >= 0 || !isOpen(g, nx, ny)) continue;
+        far[ny * w + nx] = far[i] + 1;
+        queue[tail++] = ny * w + nx;
+      }
+    }
+  }
+  return (to) => {
+    if (at(to.x, to.y) >= 0) return at(to.x, to.y);
+    let best = Infinity;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (at(to.x + dx, to.y + dy) >= 0) best = Math.min(best, at(to.x + dx, to.y + dy));
+    return best;
+  };
 }
 
 export interface RouteOptions {

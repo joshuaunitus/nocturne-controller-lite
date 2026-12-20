@@ -230,7 +230,7 @@ export async function POST(
       if (!body.action || typeof body.action !== "object") {
         return NextResponse.json({ error: "action must be an object" }, { status: 400 });
       }
-      const action = body.action as Record<string, unknown>;
+      let action = body.action as Record<string, unknown>;
       // Ours, not the game's: get to a district (and a place in it) from
       // anywhere, stepping out of a building first. See travel.ts.
       if (action.kind === "go" && typeof action.districtId === "string") {
@@ -257,10 +257,11 @@ export async function POST(
         const away = await toBench(agentId, action.recipeId, { rule: "system", then: action });
         if (away) return NextResponse.json({ status: "pending", detail: `Off to ${away} by district travel, then crafting.` });
       }
-      // A gather whose nodes are all in another district, the same.
+      // A gather whose nodes are all in another district, the same; with one free where it stands, that one is named.
       if (action.kind === "gather" && !heldAction(agentId, "travel_to_district")) {
-        const away = await toNodes(agentId, action).catch(() => null);
-        if (away) return NextResponse.json({ status: "pending", detail: `Off to ${away} by district travel, then starting there.` });
+        const way = await toNodes(agentId, action).catch(() => null);
+        if (way?.off) return NextResponse.json({ status: "pending", detail: `Off to ${way.off} by district travel, then starting there.` });
+        if (way?.off === null) action = way.action;
       }
       return NextResponse.json(await submitAction(agentId, action, { confirm: body.confirm !== false, byHand: true }));
     }
