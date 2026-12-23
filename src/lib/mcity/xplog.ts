@@ -39,6 +39,8 @@ export interface XpEvent {
   sinceMs?: number;
   /** The look before was a long while back: the controller was off, or nobody looked. */
   away?: boolean;
+  /** Came in after more than two days, and its hours are spread over all of them; without this, over the last two (OLD_GAP_MS). */
+  wholeGap?: boolean;
 }
 
 /** Kept on disk, per agent. */
@@ -73,18 +75,27 @@ const LOW_BELIEVED_MS = 10 * 60_000;
 /** Each agent's gains, hour by hour and skill by skill: hour start → skill → xp. */
 const hourly = keptRecord<Record<string, Record<string, number>>>("xp-hourly");
 
+/**
+ * The hours a gain landed in, each with its share of it: evenly over the whole gap it came in after. Of a gap longer
+ * than the hours kept, the part before them is left out — not pressed into the ones that are.
+ */
+function sharesOf(fromMs: number, toMs: number): [hourMs: number, share: number][] {
+  const span = toMs - fromMs;
+  if (!(span > 1)) return [[Math.floor(toMs / HOUR) * HOUR, 1]];
+  const out: [number, number][] = [];
+  for (let h = Math.floor(Math.max(fromMs, toMs - HOURS_KEPT * HOUR) / HOUR) * HOUR; h <= toMs; h += HOUR) {
+    const overlap = Math.min(toMs, h + HOUR) - Math.max(fromMs, h);
+    if (overlap > 0) out.push([h, overlap / span]);
+  }
+  return out;
+}
+
 /** Add a gain to the hours it landed in — spread over them when it came in after a gap. */
 function addHourly(agentId: string, skillId: string, gained: number, fromMs: number, toMs: number): void {
   const hours = { ...(hourly.get(agentId) ?? {}) };
-  // A gap of days is spread over its last two, not hundreds of hours.
-  fromMs = Math.max(fromMs, toMs - 48 * HOUR);
-  const span = Math.max(1, toMs - fromMs);
-  for (let h = Math.floor(fromMs / HOUR) * HOUR; h <= toMs; h += HOUR) {
-    const overlap = Math.min(toMs, h + HOUR) - Math.max(fromMs, h);
-    if (overlap <= 0 && span > 1) continue;
-    const share = span > 1 ? (gained * overlap) / span : gained;
+  for (const [h, share] of sharesOf(fromMs, toMs)) {
     const bucket = (hours[h] ??= {});
-    bucket[skillId] = (bucket[skillId] ?? 0) + share;
+    bucket[skillId] = (bucket[skillId] ?? 0) + gained * share;
   }
   // Two weeks, and no more.
   const keys = Object.keys(hours).map(Number).sort((a, b) => b - a);
@@ -122,21 +133,31 @@ const CONVERTED_AT_MS = Date.UTC(2026, 11, 9, 3, 58, 20, 404);
  */
 const RESTORED_AT_MS = Date.UTC(2026, 11, 9, 20, 58, 19, 504);
 const repairs = keptRecord<number>("xp-repairs");
-const repairing = shared("xp-repairing", () => ({ lagAtMs: 0 as number | undefined, restoreAtMs: 0 as number | undefined }));
+const repairing = shared("xp-repairing", () => ({
+  lagAtMs: 0 as number | undefined,
+  restoreAtMs: 0 as number | undefined,
+  gapsAtMs: 0 as number | undefined,
+}));
 const LAG_EVERY_MS = 60_000;
 /** The curve of 2026-12-09, by where levels 2 and 11 start: on any other, the swings test means nothing. */
 const isThatCurve = (start: number[]) => start[2] === 3_701 && start[11] === 91_584;
 
-/** Take entries out of an agent's log, and out of the hours they were added to. */
-function dropEntries(agentId: string, drop: (e: XpEvent) => boolean): number {
-  const list = log.get(agentId);
-  const out = list.filter(drop);
-  if (!out.length) return 0;
+/**
+ * Until 2026-12-23 a gap of more than two days had everything earned in it put into its last two. An agent last looked
+ * at 13 days before came back with 69M in one skill: 1.44M an hour for two days, where it had earned 222k an hour for
+ * thirteen, and the level table's 24-hour pace gave levels in hours that take days.
+ */
+const OLD_GAP_MS = 48 * HOUR;
+/** Where an entry's hours start, as they were added. */
+const spreadFrom = (e: XpEvent) => (e.wholeGap ? (e.sinceMs ?? e.atMs) : Math.max(e.sinceMs ?? e.atMs, e.atMs - OLD_GAP_MS));
+
+/** Take entries out of the hours they were added to. */
+function takeFromHours(agentId: string, out: XpEvent[]): void {
   const touched = new Set<string>();
   for (const e of out) {
-    const from = e.sinceMs ?? e.atMs;
+    const from = spreadFrom(e);
     addHourly(agentId, e.skillId, -e.gained, from, e.atMs);
-    for (let h = Math.floor(from / HOUR) * HOUR; h <= e.atMs; h += HOUR) touched.add(`${h}:${e.skillId}`);
+    for (const [h] of sharesOf(from, e.atMs)) touched.add(`${h}:${e.skillId}`);
   }
   // What the subtraction leaves in the hours it touched is rounding, not experience.
   const hours = { ...(hourly.get(agentId) ?? {}) };
@@ -149,8 +170,36 @@ function dropEntries(agentId: string, drop: (e: XpEvent) => boolean): number {
     else delete hours[h];
   }
   hourly.set(agentId, hours);
+}
+
+/** Take entries out of an agent's log, and out of the hours they were added to. */
+function dropEntries(agentId: string, drop: (e: XpEvent) => boolean): number {
+  const list = log.get(agentId);
+  const out = list.filter(drop);
+  if (!out.length) return 0;
+  takeFromHours(agentId, out);
   log.set(agentId, list.filter((e) => !drop(e)));
   return out.length;
+}
+
+/**
+ * Entries whose gap was pressed into its last two days (OLD_GAP_MS), spread over the whole of it. Looked for every
+ * minute like the rest: engine loops still on the code from before go on pressing them until the server restarts.
+ */
+function repairGaps(): void {
+  if (Date.now() - (repairing.gapsAtMs ?? 0) < LAG_EVERY_MS) return;
+  repairing.gapsAtMs = Date.now();
+  const pressed = (e: XpEvent) => !e.wholeGap && e.sinceMs !== undefined && e.atMs - e.sinceMs > OLD_GAP_MS;
+  let n = 0;
+  for (const [agentId, list] of [...log.all()]) {
+    const out = list.filter(pressed);
+    if (!out.length) continue;
+    takeFromHours(agentId, out);
+    for (const e of out) addHourly(agentId, e.skillId, e.gained, e.sinceMs ?? e.atMs, e.atMs);
+    log.set(agentId, list.map((e) => (pressed(e) ? { ...e, wholeGap: true } : e)));
+    n += out.length;
+  }
+  if (n) repairs.set("gaps-2026-12-23", (repairs.get("gaps-2026-12-23") ?? 0) + n);
 }
 
 function repairRestore(): void {
@@ -216,6 +265,7 @@ function repairRestore(): void {
 
 function repairConversion(): void {
   repairRestore();
+  repairGaps();
   if (Date.now() - (repairing.lagAtMs ?? 0) < LAG_EVERY_MS) return;
   repairing.lagAtMs = Date.now();
   const { start } = levelCurve();
@@ -282,6 +332,7 @@ export function noteXp(
       leveledUp: s.level > before.level,
       sinceMs,
       ...(away ? { away: true } : {}),
+      ...(now - sinceMs > OLD_GAP_MS ? { wholeGap: true } : {}),
     });
     addHourly(agentId, s.id, gained, sinceMs, now);
   }

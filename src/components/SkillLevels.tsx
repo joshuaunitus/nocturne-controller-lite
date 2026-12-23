@@ -326,7 +326,7 @@ export function SkillLevels({
         Starting points are the game&apos;s own table. The times are a guess:{" "}
         {source === "1h"
           ? `what this skill earned in the last ${over}, from the app's xp log, kept up without a break.`
-          : "this skill's experience over the last 24 hours spread across every hour of it, idle ones included, from the app's hourly log."}
+          : "this skill's experience over the last 24 hours spread across every hour of it, idle ones included, from the app's hourly log. What came in after a stretch nobody was watching counts evenly over that stretch, however long."}
       </p>
     </div>
   );
