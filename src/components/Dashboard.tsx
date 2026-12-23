@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { AgentSnapshot, ResolvedSkill } from "@/lib/mcity/snapshot";
 import { AutoSwitch, Empty, LineBadge, Meter, Panel, Pill } from "./primitives";
+import { SkillLevels } from "./SkillLevels";
 import { Control } from "./Control";
 import { Crafting } from "./Crafting";
 import { Trade } from "./Trade";
@@ -795,6 +796,9 @@ function ProgressTab({ snap, onOpenBook }: { snap: AgentSnapshot; onOpenBook?: (
   const training = snap.skills.find((s) => s.id === snap.trainingSkillId) ?? null;
   const best = trained[0] ?? null;
   const rate = xpRate(snap);
+  // The skill whose level table is open, for the agent it was opened on: another agent's page starts closed.
+  const [opened, setOpened] = useState<{ agentId: string; skillId: string } | null>(null);
+  const openSkillId = opened?.agentId === snap.identity.id ? opened.skillId : null;
 
   return (
     // Wide screens: the skills take two thirds and the log runs down the
@@ -830,11 +834,31 @@ function ProgressTab({ snap, onOpenBook }: { snap: AgentSnapshot; onOpenBook?: (
             </div>
           </Panel>
 
-          <Panel title="Trained" subtitle="Highest first" right={`${trained.length}`}>
+          <Panel title="Trained" subtitle="Highest first · open one for its levels ahead" right={`${trained.length}`}>
             {trained.length ? (
-              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 xl:grid-cols-4">
+              // Dense, so the open table can follow its card in the page and still sit
+              // under the card's whole row: the cards after it fill the row's other places.
+              <div className="grid grid-flow-row-dense grid-cols-2 gap-1.5 sm:grid-cols-3 xl:grid-cols-4">
                 {trained.map((s) => (
-                  <SkillCard key={s.id} skill={s} training={s.id === snap.trainingSkillId} />
+                  <Fragment key={s.id}>
+                    <SkillCard
+                      skill={s}
+                      training={s.id === snap.trainingSkillId}
+                      open={s.id === openSkillId}
+                      onToggle={() => setOpened(s.id === openSkillId ? null : { agentId: snap.identity.id, skillId: s.id })}
+                    />
+                    {s.id === openSkillId ? (
+                      <div className="col-span-full">
+                        <SkillLevels
+                          agentId={snap.identity.id}
+                          skill={s}
+                          thresholds={snap.xpThresholds}
+                          training={s.id === snap.trainingSkillId}
+                          onClose={() => setOpened(null)}
+                        />
+                      </div>
+                    ) : null}
+                  </Fragment>
                 ))}
               </div>
             ) : (
@@ -909,17 +933,37 @@ function Stat({ label, value, note }: { label: string; value: string; note: stri
   );
 }
 
-function SkillCard({ skill, training }: { skill: ResolvedSkill; training: boolean }) {
+/** A trained skill at a glance; pressed, it opens the skill's level table under its row. */
+function SkillCard({
+  skill,
+  training,
+  open,
+  onToggle,
+}: {
+  skill: ResolvedSkill;
+  training: boolean;
+  open: boolean;
+  onToggle: () => void;
+}) {
   return (
-    <div className="rounded border border-rule/50 bg-panel-2/30 px-2 py-1.5">
-      <div className="flex items-baseline justify-between gap-1.5">
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={open}
+      aria-controls={open ? `levels-${skill.id}` : undefined}
+      title={open ? "Close the level table" : `${skill.name}: the levels ahead`}
+      className={`block w-full rounded border px-2 py-1.5 text-left transition-colors ${
+        open ? "border-forest bg-forest/10" : "border-rule/50 bg-panel-2/30 hover:border-forest/60 hover:bg-panel-2/60"
+      }`}
+    >
+      <span className="flex items-baseline justify-between gap-1.5">
         <span className="flex min-w-0 items-center gap-1.5">
           {training ? <ActiveDot /> : null}
           <span className="truncate text-[14px]">{skill.name}</span>
         </span>
         <span className="shrink-0 font-mono text-[13px] text-forest-deep">lv {skill.level}</span>
-      </div>
-      <div className="mt-1 flex items-center gap-1.5">
+      </span>
+      <span className="mt-1 flex items-center gap-1.5">
         <span className="min-w-0 flex-1">
           <Meter value={skill.progress * 100} max={100} tone="forest" />
         </span>
@@ -928,8 +972,8 @@ function SkillCard({ skill, training }: { skill: ResolvedSkill; training: boolea
             ? "max"
             : `${skill.xpRemaining.toLocaleString()} to go`}
         </span>
-      </div>
-    </div>
+      </span>
+    </button>
   );
 }
 

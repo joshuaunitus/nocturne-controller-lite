@@ -108,6 +108,11 @@ export interface AgentSnapshot {
   slots: EquipSlot[];
   crystal: number;
   skills: ResolvedSkill[];
+  /**
+   * Where each level starts, in experience: the game's own table (`xpThresholds`), one curve for every skill. Index 0
+   * is level 1 at nothing; index L is where level L + 1 starts. For the Progress tab's level tables.
+   */
+  xpThresholds: number[];
   /** Skill the agent is training right now, derived from activeWork. Null when idle. */
   trainingSkillId: string | null;
   professionRank: number;
@@ -297,6 +302,7 @@ export async function buildSnapshot(agentId: string): Promise<AgentSnapshot> {
     slots,
     crystal: inventory.inventory.crystal ?? 0,
     skills,
+    xpThresholds: content.xpThresholds,
     trainingSkillId: (() => {
       // activeWork.source_id resolves to the skill being trained. It is null
       // while the agent waits for a node, so fall back to the recipe in
