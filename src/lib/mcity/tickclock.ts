@@ -36,15 +36,41 @@ export interface TickClock {
   /** The latest ticks seen, oldest first. */
   ticks: TickSample[];
   /** What each order seen to land says the offset lies within, oldest first. */
-  landings: { lo: number; hi: number }[];
+  landings: Landing[];
   /** Our clock at sending, less this, is the game's clock at arrival. */
   offsetMs: number;
   /** How wide a span the offset is known within. */
   spanMs: number;
 }
 
+/** One order seen to land: the span the offset lay within, and when the order went. */
+export interface Landing {
+  lo: number;
+  hi: number;
+  /** Our clock at sending. Missing on the span read back after a restart (stage.ts loadClock), which goes by count alone. */
+  at?: number;
+}
+
 const KEEP_TICKS = 240;
-const KEEP_LANDINGS = 14;
+/**
+ * How many landings the offset is reckoned from. Fourteen let one slow order
+ * undo the rest (2026-12-20): an order about 50 ms slower than the others
+ * leaves two spans shared by all but one landing each, the true narrow one and
+ * a false wide one, and the wider wins a tie (mostShared). The offset moved
+ * about 140 ms and the span grew past what a respawn's opening allows, for 5
+ * to 30 seconds at a time: 9 of the 32 states saved in four minutes. With
+ * thirty, one slow order is outvoted. Replayed over 75 landings recorded that
+ * day, one in eight made 40 to 120 ms slow or fast, the opening was timed
+ * 96% of the time instead of 93%, never too early (3 before), and more than
+ * 30 ms late 7 times instead of 12.
+ */
+const KEEP_LANDINGS = 30;
+/**
+ * A landing older than this is let go, so that thirty do not hold on to a
+ * clock that has since been set. When this machine's clock was synced on
+ * 2026-12-20, the offset moved 1.3 s in one step.
+ */
+const LANDING_FRESH_MS = 10 * 60_000;
 /** A tick at the game's full speed, until enough have been seen to measure. */
 export const TICK_MS = 500;
 /** How wide the offset's span is before any order has been seen to land. */
@@ -109,7 +135,10 @@ export function noteLanding(c: TickClock, sentAt: number, tick: number): void {
   const upper = genOf(c, tick - 1);
   const lower = genOf(c, tick);
   if (!Number.isFinite(upper) || !Number.isFinite(lower)) return;
-  c.landings.push({ lo: sentAt - lower, hi: sentAt - upper });
+  c.landings.push({ lo: sentAt - lower, hi: sentAt - upper, at: sentAt });
+  // Only the fresh ones, and no more than KEEP_LANDINGS of those.
+  const firstFresh = c.landings.findIndex((l) => l.at === undefined || sentAt - l.at <= LANDING_FRESH_MS);
+  if (firstFresh > 0) c.landings.splice(0, firstFresh);
   if (c.landings.length > KEEP_LANDINGS) c.landings.splice(0, c.landings.length - KEEP_LANDINGS);
   const best = mostShared(c.landings);
   if (!best) return;

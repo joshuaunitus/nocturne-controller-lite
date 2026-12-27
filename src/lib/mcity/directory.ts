@@ -19,6 +19,22 @@ import { titleCase } from "@/lib/text";
 
 export type RunBy = "you" | "owner" | "city";
 
+/** Who runs an agent on the live map: you, if this server holds its key; else the city's own AI (`aiMode: "hosted"`) or its owner's controller. */
+const runByOnMap = (a: LiveAgent, mine: ReadonlySet<string>): RunBy => (mine.has(a.id) ? "you" : a.aiMode === "hosted" ? "city" : "owner");
+
+/**
+ * Who runs one agent, for the name on its page. Ours needs no reading of the
+ * map; anyone else's is on it while its page can be read at all. Null when
+ * the map does not have it, rather than a guess.
+ */
+export async function runByOf(agentId: string): Promise<RunBy | null> {
+  const mine = new Set(await controllableAgentIds().catch(() => [] as string[]));
+  if (mine.has(agentId)) return "you";
+  const live = await getLiveAgents().catch(() => null);
+  const a = live?.agents.find((x) => x.id === agentId);
+  return a ? runByOnMap(a, mine) : null;
+}
+
 export interface DirectoryAgent {
   id: string;
   name: string;
@@ -80,11 +96,12 @@ export async function buildAgentDirectory(): Promise<{ at: number; agents: Direc
       status: a.status ?? null,
       activity: act ? titleCase(act.activity || act.kind) : null,
       space: a.position ? spaceOf(a.position.spaceId) : null,
-      runBy: mine.has(a.id) ? "you" : a.aiMode === "hosted" ? "city" : "owner",
+      runBy: runByOnMap(a, mine),
       seed: seeds.has(a.id),
       figure: a.id.startsWith("kol-"),
       mine: mine.has(a.id),
-      totalLevel: skills.length ? skills.reduce((n, [, s]) => n + s.level, 0) : null,
+      // Trained skills only: a skill never used reads level 1 at 0 XP, and is no level earned.
+      totalLevel: skills.length ? skills.reduce((n, [, s]) => n + (s.xp > 0 ? s.level : 0), 0) : null,
       topSkill: top,
       crystal: a.inventory?.crystal ?? null,
       openToTalk: a.isOpenToTalk ?? null,

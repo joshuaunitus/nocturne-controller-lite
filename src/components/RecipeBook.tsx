@@ -339,6 +339,14 @@ export function RecipeBook({
   // and Stop are.
   const selected =
     (picked && byId.get(picked)) || (craftJob && byId.get(craftJob.recipeId)) || listed[0] || null;
+  // And stay there until another is picked. Chosen afresh on every render, the card changed under the cursor: Stop
+  // ended the craft at work, the card became the first in the list, and the Craft pressed next made that instead —
+  // an Aegis Powder stopped to queue it again, and 2,110 Aegis Reagent made in its place (2026-12-18). As an update,
+  // so a pick made in the same pass (a link arriving) wins.
+  const shownId = selected?.id ?? null;
+  useEffect(() => {
+    if (shownId) setPicked((p) => p ?? shownId);
+  }, [shownId]);
   const selectedItem = (pickedItem && book?.items[pickedItem]?.gathered.length ? pickedItem : null) ?? mListed[0] ?? null;
   const selectedReward = (pickedReward && book?.items[pickedReward]?.rewardOf?.length ? pickedReward : null) ?? rListed[0] ?? null;
 

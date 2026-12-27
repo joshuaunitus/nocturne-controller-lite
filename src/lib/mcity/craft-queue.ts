@@ -105,6 +105,9 @@ export interface CraftJob {
    * game is on to something else.
    */
   replaces?: string | null;
+  /** Made for another of ours, who is sent it once it is made (a kept tool, see craftFirst): its id and name. */
+  forAgentId?: string | null;
+  forName?: string | null;
 }
 
 /**
@@ -149,6 +152,16 @@ export async function craftJobFor(agentId: string): Promise<CraftJob | null> {
 }
 
 /**
+ * The job at the bench right now, read without waiting: one that runs. Null until the jobs are first read, which
+ * happens behind this the first time.
+ */
+export function craftJobNow(agentId: string): CraftJob | null {
+  if (!jobs.loaded) void load().catch(() => undefined);
+  const j = jobs.map.get(agentId);
+  return j?.status === "running" ? j : null;
+}
+
+/**
  * True while a job is feeding orders. Read synchronously by the automation
  * engine, so work and the other occupying switches stand aside for it rather
  * than restart a job in the gap between two orders.
@@ -179,8 +192,8 @@ export async function startCraftJob(
   agentId: string,
   recipeId: string,
   batches: number,
-  /** A craft a Skip left at work, for this job's first order to replace. */
-  { replaces }: { replaces?: string } = {},
+  /** A craft a Skip left at work, for this job's first order to replace; and who it is made for, when another of ours. */
+  { replaces, forAgentId, forName }: { replaces?: string; forAgentId?: string | null; forName?: string | null } = {},
 ): Promise<CraftJob> {
   const target = Math.floor(batches);
   if (!Number.isFinite(target) || target < 1) throw new Error("Ask for at least one batch.");
@@ -229,6 +242,7 @@ export async function startCraftJob(
     // The same recipe again is not told apart from its own craft: that one
     // waits the left craft out, as every job did before.
     replaces: replaces && replaces !== recipeId ? replaces : null,
+    ...(forAgentId ? { forAgentId, forName: forName ?? null } : {}),
   };
   jobs.map.set(agentId, job);
   // Its loop before the write: a job marked running always has something
@@ -358,7 +372,7 @@ export async function resumeCraftJobs(): Promise<void> {
     if (job.status === "running") ensureLoop(agentId);
   }
   for (const [agentId, q] of await loadQueues()) {
-    if (q.items.length && !q.paused && (await load()).get(agentId)?.status !== "running") void startNext(agentId);
+    if (q.items.length && (!q.paused || q.items[0].firstUp) && (await load()).get(agentId)?.status !== "running") void startNext(agentId);
   }
 }
 
@@ -606,6 +620,14 @@ export interface QueuedCraft {
   batches: number;
   secondsPerBatch: number;
   addedAtMs: number;
+  /** Made for another of ours (craftFirst): who it goes to once made. */
+  forAgentId?: string | null;
+  forName?: string | null;
+  /**
+   * Put in front by craftFirst — a tool, and the job it set aside — and so started even while the queue is paused:
+   * that job was at work, and a pause holds only what waited behind it.
+   */
+  firstUp?: boolean;
 }
 
 export interface CraftQueue {
@@ -753,14 +775,15 @@ async function startsLater(agentId: string): Promise<boolean> {
  */
 async function startNext(agentId: string, { replaces }: { replaces?: string } = {}): Promise<void> {
   const q = await queueOf(agentId);
-  if (q.paused) return;
   while (q.items.length) {
+    // Paused, only what craftFirst put in front still starts: it was at work when the pause came.
+    if (q.paused && !q.items[0].firstUp) return;
     if (await startsLater(agentId)) return;
     if ((await load()).get(agentId)?.status === "running") return;
     const item = q.items.shift()!;
     await saveQueues();
     try {
-      await startCraftJob(agentId, item.recipeId, item.batches, { replaces });
+      await startCraftJob(agentId, item.recipeId, item.batches, { replaces, forAgentId: item.forAgentId, forName: item.forName });
       noteCraftQueue(agentId, "acted", `Next in the queue: ${item.batches.toLocaleString()} × ${item.name}${q.items.length ? ` — ${q.items.length} more after it` : ""}.`);
       return;
     } catch (err) {
@@ -825,4 +848,122 @@ export async function skipCraftJob(agentId: string): Promise<void> {
     await startNext(agentId, { replaces });
     if ((await load()).get(agentId)?.status !== "running") await haltCraft(agentId).catch(() => undefined);
   });
+}
+
+/* ---------- A craft before everything else ---------- */
+
+const queuedId = () => `cq_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
+/**
+ * A craft put before everything else: a kept tool another of ours is waiting on (Keep tool's helpers, automation.ts).
+ * A helper by the benches may have a long queue, and a tool for an agent deep in a hacker house should go in front
+ * of it without losing anything queued.
+ *
+ * The job at work is set aside where it stands, with what its order in flight has made already counted from the bag,
+ * and what it has left goes in straight behind this one: the job carries on as soon as this is made. This one's first
+ * order replaces the craft at work in the game, as a Skip's does, so no order of up to a hundred batches is waited
+ * out first. With no job at work, this goes first in line and starts. What was done, in words, for the log.
+ */
+export async function craftFirst(
+  agentId: string,
+  recipeId: string,
+  batches: number,
+  { forAgentId = null, forName = null }: { forAgentId?: string | null; forName?: string | null } = {},
+): Promise<string> {
+  const { index } = await getStaticWorld();
+  const def = index.recipes.get(recipeId);
+  if (!def) throw new Error("No such recipe.");
+  const out = def.outputs[0];
+  if (!out) throw new Error(`${def.name} makes nothing the bag can count.`);
+  const outputName = index.items.get(out.itemId)?.name ?? out.itemId;
+  const item: QueuedCraft = {
+    id: queuedId(),
+    recipeId,
+    name: def.name,
+    outputItemId: out.itemId,
+    outputName,
+    outputPerBatch: Math.max(1, out.quantity),
+    batches: Math.max(1, Math.floor(batches)),
+    secondsPerBatch: Math.max(0.5, (def.workTicks ?? 1) / 2),
+    addedAtMs: Date.now(),
+    forAgentId,
+    forName,
+    firstUp: true,
+  };
+  const what = `${item.batches > 1 ? `${item.batches} × ` : ""}${outputName}${forName ? ` for ${forName}` : ""}`;
+
+  // A look under way is waited out and the next held off while the job is set aside: neither may send an order meanwhile.
+  const until = Date.now() + 25_000;
+  while (ticking.has(agentId) && Date.now() < until) await new Promise((r) => setTimeout(r, 250));
+  ticking.add(agentId);
+  let replaces: string | undefined;
+  let said: string;
+  try {
+    const job = (await load()).get(agentId);
+    const q = await queueOf(agentId);
+    if (job?.status !== "running") {
+      q.items.unshift(item);
+      await saveQueues();
+      said = `${what} — first in the queue.`;
+    } else {
+      // What the order in flight has made so far is the job's: counted now, as the order ends here.
+      let made = job.made;
+      if (job.order) {
+        const have = (await getInventory(agentId)).inventory[job.outputItemId] ?? 0;
+        made += Math.min(job.order.batches, Math.max(0, Math.floor((have - job.order.before) / job.outputPerBatch)));
+      }
+      job.made = Math.min(job.target, made);
+      const left = job.target - job.made;
+      const rest: QueuedCraft[] =
+        left > 0
+          ? [
+              {
+                id: queuedId(),
+                recipeId: job.recipeId,
+                name: job.name,
+                outputItemId: job.outputItemId,
+                outputName: job.outputName,
+                outputPerBatch: job.outputPerBatch,
+                batches: left,
+                secondsPerBatch: job.secondsPerBatch,
+                addedAtMs: Date.now(),
+                forAgentId: job.forAgentId ?? null,
+                forName: job.forName ?? null,
+                firstUp: true,
+              },
+            ]
+          : [];
+      q.items.unshift(item, ...rest);
+      await saveQueues();
+      replaces = job.recipeId;
+      // Held through to the next craft, so no switch takes the gap.
+      handingOver.add(agentId);
+      await finish(
+        agentId,
+        job,
+        "stopped",
+        `Set aside for ${what}${left > 0 ? `; the other ${left.toLocaleString()} go on right after it` : ""}.`,
+      );
+      said = `${what} — put before ${job.name}${left > 0 ? `, whose other ${left.toLocaleString()} go on right after it` : ""}.`;
+    }
+  } finally {
+    ticking.delete(agentId);
+  }
+  void handOver(agentId, () => startNext(agentId, { replaces })).catch(() => undefined);
+  return said;
+}
+
+/**
+ * Where a craft for another of ours stands: "making" while it is the job at work, "waiting" in the queue (or in the
+ * moment between two jobs, which tells nothing yet), "made" for a minute after its job finished, and null once it is
+ * none of these — set aside, stopped, or never there.
+ */
+export async function craftFor(agentId: string, forAgentId: string, recipeId: string): Promise<"making" | "waiting" | "made" | null> {
+  const job = (await load()).get(agentId);
+  const ours = job?.recipeId === recipeId && job.forAgentId === forAgentId;
+  if (ours && job.status === "running") return "making";
+  if (ours && job.status === "done" && Date.now() - (job.finishedAtMs ?? 0) < 60_000) return "made";
+  if (handingOver.has(agentId)) return "waiting";
+  const q = await queueOf(agentId);
+  return q.items.some((i) => i.recipeId === recipeId && i.forAgentId === forAgentId) ? "waiting" : null;
 }

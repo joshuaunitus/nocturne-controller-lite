@@ -125,7 +125,7 @@ export function GoTo({
   const [pick, setPick] = useState(0);
   const [fits, setFits] = useState(99);
   /** Where it was last sent from here, until it gets there or stops. */
-  const [trip, setTrip] = useState<{ key: string; name: string; seenMs: number } | null>(null);
+  const [trip, setTrip] = useState<{ key: string; name: string } | null>(null);
   const box = useRef<HTMLElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const room = useRef<HTMLDivElement>(null);
@@ -177,15 +177,17 @@ export function GoTo({
   }, [agentId]);
 
   // The trip is over when it is there, or has stood still a while: a trip of several legs pauses between them.
+  // The wait starts afresh each time this runs: on setting out, and when it stops moving. (It once noted
+  // the time in the trip while moving, which ran this again: a loop React cut off, the page with it.)
   const arrived = trip ? (stops.get(trip.key)?.here ?? false) && !(trip.key.startsWith("district:") && where.indoors) : false;
   useEffect(() => {
     if (!trip) return;
     if (arrived) return setTrip(null);
-    if (moving) return setTrip((t) => (t ? { ...t, seenMs: Date.now() } : t));
-    const t = setTimeout(() => setTrip(null), Math.max(0, trip.seenMs + 15_000 - Date.now()));
+    if (moving) return;
+    const t = setTimeout(() => setTrip(null), 15_000);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trip?.key, trip?.seenMs, arrived, moving]);
+  }, [trip?.key, arrived, moving]);
 
   // Ready to type in, but not where that would bring up a keyboard over the list.
   useEffect(() => {
@@ -224,7 +226,7 @@ export function GoTo({
     setOpen(null);
     setQuery("");
     input.current?.blur();
-    const t = { key: s.key, name: s.name, seenMs: Date.now() };
+    const t = { key: s.key, name: s.name };
     setTrip(t);
     if (!(await onGo(s.key, s.action, `Go to ${s.name}`))) setTrip((now) => (now?.key === t.key ? null : now));
   };

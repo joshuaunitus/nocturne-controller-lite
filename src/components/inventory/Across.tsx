@@ -129,7 +129,6 @@ export function Across({
   const others = fleet.agents.filter((a) => a.id !== hereId);
   const holders = others.filter((a) => count(a, itemId) > 0).sort((a, b) => count(b, itemId) - count(a, itemId) || a.name.localeCompare(b.name));
   const rest = others.filter((a) => count(a, itemId) === 0);
-  const elsewhere = holders.reduce((n, a) => n + count(a, itemId), 0);
   const tradable = meta ? meta.tradable : true;
   // Only between our own agents: the page of an agent not ours, watched by id, lists who has it and no more.
   const canTrade = tradable && here !== null;
@@ -195,10 +194,8 @@ export function Across({
   return (
     <div className="mt-3">
       <div className="mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-        <p className={label}>
-          Our agents
-          {elsewhere ? ` · ${num(elsewhere)} more in ${holders.length} bag${holders.length === 1 ? "" : "s"}` : ""}
-        </p>
+        {/* How many more they carry in all is said at the top of the item's card. */}
+        <p className={label}>Our agents</p>
         {canTrade ? (
           <span
             role="group"

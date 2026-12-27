@@ -34,6 +34,13 @@ export interface TransactionEvent {
   offerId?: string;
   /** A line saying how an offer of this agent's ended. */
   offerEnd?: OfferEnd;
+  /**
+   * The other agent of an agent trade or a crystal send, by id: what tells a move between our own agents from a trade
+   * (the Trade tab keeps them apart). Absent before 2026-12-26, and where the line could not know it.
+   */
+  withId?: string;
+  /** What moved in this agent's bag, by item id: plus in, minus out. Absent before 2026-12-26; the words say it too. */
+  moves?: [string, number][];
 }
 
 /** Kept on disk, per agent. */
@@ -78,12 +85,23 @@ export function noteSending(agentId: string, entry: Omit<TransactionEvent, "atMs
   return atMs;
 }
 
-/** The line `noteSending` wrote, now saying how the send went. A new line if it has gone meanwhile. */
+/**
+ * The line `noteSending` wrote, now saying how the send went: who it went to stays on it, and what moved is what the
+ * settled line says (none for a refusal). A new line if it has gone meanwhile.
+ */
 export function settleSending(agentId: string, atMs: number, entry: Omit<TransactionEvent, "atMs">): void {
   const list = log.get(agentId);
   const i = list.findIndex((e) => e.atMs === atMs && e.kind === entry.kind && e.status === "pending");
   if (i < 0) return noteTransaction(agentId, entry);
-  log.set(agentId, list.map((e, n) => (n === i ? { atMs, ...entry } : e)));
+  log.set(
+    agentId,
+    list.map((e, n) => {
+      if (n !== i) return e;
+      const kept: TransactionEvent = { ...e };
+      delete kept.moves;
+      return { ...kept, atMs, ...entry };
+    }),
+  );
 }
 
 /** The newest first — the most recent few for the Trade tab, or more for the history. */

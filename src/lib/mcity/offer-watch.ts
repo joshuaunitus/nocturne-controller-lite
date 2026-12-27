@@ -283,7 +283,15 @@ async function ended(o: TradeOffer, end: OfferEnd, reason = ""): Promise<void> {
   if (!firstEnd(o.offerId)) return;
   const { words, name } = await termsWords(o);
   const line = (status: "confirmed" | "pending" | "failed", detail: string) =>
-    noteTransaction(o.makerAgentId, { kind: "agent_trade", status, detail, offerId: o.offerId, offerEnd: end });
+    noteTransaction(o.makerAgentId, {
+      kind: "agent_trade",
+      status,
+      detail,
+      offerId: o.offerId,
+      offerEnd: end,
+      // An offer named for one agent: who it was for, so one to our own agents is kept apart from trades.
+      ...(o.takerAgentId ? { withId: o.takerAgentId } : {}),
+    });
   if (end === "withdrawn") line("confirmed", `Offer withdrawn${ours ? "" : " (not from this controller)"} — ${words}`);
   else if (end === "expired") line("confirmed", `Offer ran out — ${words}: nobody took it in its 24 hours`);
   else if (end === "unfunded")
@@ -321,12 +329,19 @@ export async function offerTaken(o: OfferTerms, takerId: string | null, { itemLo
   ]);
   const fee = o.wantItemId === "crystal" && o.makerReceives < o.wantQuantity ? " after the fee" : "";
   const to = o.takerAgentId ? "" : ", to anyone";
+  // Who took it, or the one agent it was for: one of our own agents keeps it apart from trades on the Trade tab.
+  const withId = takerId ?? o.takerAgentId;
   noteTransaction(o.makerAgentId, {
     kind: "agent_trade",
     status: "confirmed",
     detail: `Offer taken${taker ? ` by ${taker}` : ""} — ${words}${to}: ${name(o.giveItemId)} −${o.giveQuantity.toLocaleString()}, ${name(o.wantItemId)} +${o.makerReceives.toLocaleString()}${fee}`,
     offerId: o.offerId,
     offerEnd: "taken",
+    ...(withId ? { withId } : {}),
+    moves: [
+      [o.giveItemId, -o.giveQuantity],
+      [o.wantItemId, o.makerReceives],
+    ],
   });
   if (itemLog)
     noteTrade(o.makerAgentId, {

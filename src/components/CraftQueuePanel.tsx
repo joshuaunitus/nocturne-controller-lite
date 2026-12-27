@@ -113,6 +113,11 @@ export function CraftQueuePanel({
               <button type="button" onClick={() => onOpen(job.recipeId)} className="text-[14px] hover:text-forest-deep">
                 {job.outputName}
               </button>
+              {job.forName ? (
+                <span className="text-[13px] text-amber" title={`Made for ${job.forName}, and sent to it once made (its Keep tool's helpers)`}>
+                  for {job.forName}
+                </span>
+              ) : null}
               <span className="font-mono text-[14px] tabular-nums">
                 {made.toLocaleString()} <span className="text-ink-soft">/ {job.target.toLocaleString()}</span>
               </span>
@@ -184,6 +189,11 @@ export function CraftQueuePanel({
                   {item.batches.toLocaleString()} × {item.outputName}
                 </button>
                 <span className="flex flex-wrap items-center gap-x-1.5 text-[13px] text-ink-soft">
+                  {item.forName ? (
+                    <span className="text-amber" title={`Made for ${item.forName}, and sent to it once made (its Keep tool's helpers)`}>
+                      for {item.forName}
+                    </span>
+                  ) : null}
                   <span>about {duration(item.batches * item.secondsPerBatch)}</span>
                   {item.xpPerBatch ? (
                     <span className="inline-flex items-center gap-0.5 text-forest-deep" title={`${item.xpPerBatch.toLocaleString()} xp a batch`}>

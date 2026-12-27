@@ -413,8 +413,9 @@ meal itself. Then a row for every gathering skill, the agent's own trade first.
 That row is its job ("Chop · lumberjack") until you pick sources, and then it
 holds to them. Every other row works whichever source has the most room, or
 only the sources you tick. Every source the agent has the level for is listed,
-even with no node free. With several ticked, it takes turns between them, a
-node's worth of pulls each. Last, **Go to**: a chip for every district, and
+even with no node free. What you tick is an allow list: the agent goes to the
+nearest free node that has any of them and passes over nodes with none, and at
+a node with several it takes the one it has gone longest without. Last, **Go to**: a chip for every district, and
 every place grouped by district, nearest first, with a search; a place in
 another district is reached by district travel, and the inn has *Sleep 8 h*.
 
@@ -445,20 +446,26 @@ NIGHT from the agent's own wallet, through the wallet in your browser; and the
 chain panel, which shows the wallet as the Midnight chain sees it — NIGHT held,
 whether any of it makes Dust, and the transactions that moved it — read from
 its public addresses alone. Shielded coins never show: an address alone cannot
-see them. Last, every trade, transfer and quest delivered, each trade naming
-only what it moved, and how each of the agent's offers ended — taken, and by
-whom; withdrawn; run out — followed from the market's public feed of offers,
-which needs no key. Trades route the agent to the merchant by themselves.
+see them. Last, the ledger: every trade, sale, transfer and quest delivered, a
+line each, grouped by day, saying what happened, then what came in and what
+went out. An offer is one line, from when it opened to how it ended — taken,
+and by whom; withdrawn; run out — followed from the market's public feed of
+offers, which needs no key. Moves between your own agents (a send, a swap,
+crystal) are not trades, and have their own list under it, with a filter per
+agent. Trades route the agent to the merchant by themselves.
 Anything that spends a balance or hands items over asks twice, and the armed
 state lapses after six seconds.
 
 **Inventory.** Across the top: the bag's size and the crystal, every gear slot
 (each a menu of what is worn and the bag's pieces for it, with *Equip best*),
-and the tools, each with its bonus and a *Keep* switch. Under them the bag, as
-tiles or a list, by kind, name or count, with *Ready now* for what can be used
-or crafted this minute, and the picked item open beside it: what it does, every
-recipe it goes into (and where to get what else each needs), where more comes
-from, what a merchant pays, and its offers in the Trade Hall. With more than
+and the tools, each with its bonus and a *Keep* switch, and the helpers Keep
+asks first. Under them the bag, as tiles or a list, by kind, name or count,
+with *Ready now* for what can be used or crafted this minute, and the picked
+item open beside it: its key facts at the top as tiles (gear stats and the
+level that wears it, what a meal or medicine gives back, a tool's bonuses, the
+best merchant price), every recipe it goes into (and where to get what else
+each needs), where more comes from (on the hover of Crafted or Gathered), and
+its offers in the Trade Hall. With more than
 one agent here, *All agents* shows everything any of them carries, and the
 picked item lists who else has it: *Send* and *Get* move it between two of
 them as a trade offer for the one agent, accepted at once — for 2 crystal, the
@@ -552,9 +559,12 @@ game reports, so each is reported as sent — or refused, with the game's reason
 when its event log says so — and never as done.
 
 **Directory.** Everyone in the city, two ways. *Agents* is who is on the map
-now: profession and rank, level, best skill, crystal carried, where each is and
-what it is doing, and who runs it. *Rankings* is any of the city's leaderboards
-read whole, from first place to last, with the same beside each place. Filter
+now: profession and rank, total level (trained skills added up), best skill,
+crystal carried, where each is and what it is doing, and who runs it — you,
+its owner (self-hosted) or the city — as a coloured tag, which also stands by
+the name on each agent's page. *Rankings* is any of the city's leaderboards
+read whole, from first place to last, with level, crystal, where and who runs
+it beside each place. Filter
 either by name, by who runs them, profession, status or place, and sort by any
 column. Every name on the map opens that agent's page, as does its ID typed at
 the top. It is read from the game's public data and needs no key.
@@ -634,6 +644,15 @@ weight; starting a job clears the idleness.
   it cannot, and goes back to work. A bought tool that does not repay its trips
   is left alone for three hours: over its last few, the work its bonus saved
   is set against the time the trips took, and the log gives the numbers.
+  Helpers, other agents of yours chosen under the tools on the Inventory tab,
+  are asked first, in order: one carrying a spare it does not work with sends
+  it across at once, as a trade named to the agent (one of the receiver's
+  plainest goods for it, or 2 crystal); else one that can make it does — first
+  in its craft queue, the job at work set aside and carried on right after it,
+  or on a trip to its bench and back to work — and sends it. A helper that will
+  be free soon is waited for up to ten minutes; with none able, the agent goes
+  its own way. A helper that gives its spare and keeps that tool makes another
+  first in its queue.
 - **Keep food** — when edible items run low, fishes until a stock is carried
   (50 unless set), at a spot in the agent's own district if there is one, or
   travels to one first, then goes back to work. Never bought.

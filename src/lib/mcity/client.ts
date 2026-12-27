@@ -287,6 +287,15 @@ function contentForward(content: GameContent): GameContent {
   if (content.quests) return content;
   return { ...content, quests: (content as GameContent & { contracts?: QuestDef[] }).contracts ?? [] };
 }
+/**
+ * Which nodes of one source are free now, without the rest of the progression: some 35 KB for the commonest ore, against
+ * 900 KB. The game's own helper reads it so (`view=gather`, skill 2026-11-27); checked live 2026-12-19. It carries no
+ * tick, so it cannot say how old it is. A server that does not know the view answers with the whole, which has the same rows.
+ */
+export const getSourceNodes = (id: string, sourceId: string) =>
+  get<{ capabilities?: { sources?: { sourceId: string; availableNodeIds?: string[] }[] } }>(
+    `${agentPath(id, "progression")}?view=gather&id=${encodeURIComponent(sourceId)}&nodes=true`,
+  );
 export const getAreas = (id: string) => get<AreasResponse>(agentPath(id, "areas"));
 export const getResources = (id: string) => get<ResourcesResponse>(agentPath(id, "resources"));
 export const getNearbyAgents = (id: string) => get<AgentsResponse>(agentPath(id, "agents"));

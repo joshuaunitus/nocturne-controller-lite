@@ -11,6 +11,7 @@ import {
   getStaticWorld,
 } from "./client";
 import { rememberAgentName } from "./agent-names";
+import { runByOf, type RunBy } from "./directory";
 import { getAutomation, getAutomationLog, keptStock } from "./automation";
 import type { AutomationConfig, AutomationEvent } from "./automation";
 import { bySlot } from "./item-info";
@@ -80,6 +81,8 @@ export interface AgentSnapshot {
     status: string;
     isPerformingJob: boolean;
   };
+  /** Who runs it: you, its owner's own controller, or the city's AI. Null when the live map does not have it. */
+  runBy: RunBy | null;
   activity: {
     kind: string | null;
     activity: string | null;
@@ -171,6 +174,7 @@ export async function buildSnapshot(agentId: string): Promise<AgentSnapshot> {
     areas,
     nearbyAgents,
     navigation,
+    runBy,
   ] = await Promise.all([
     getStaticWorld(),
     getContext(agentId),
@@ -180,6 +184,7 @@ export async function buildSnapshot(agentId: string): Promise<AgentSnapshot> {
     getAreas(agentId),
     getNearbyAgents(agentId),
     getNavigationOptions(agentId),
+    runByOf(agentId),
   ]);
 
   const caps = progression.capabilities;
@@ -268,6 +273,7 @@ export async function buildSnapshot(agentId: string): Promise<AgentSnapshot> {
       status: context.agent.status,
       isPerformingJob: context.agent.isPerformingJob,
     },
+    runBy,
     activity: context.agent.activeAction
       ? {
           kind: context.agent.activeAction.kind,

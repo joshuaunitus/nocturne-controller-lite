@@ -295,6 +295,10 @@ export async function POST(
         if (typeof change.target === "string") entry.target = change.target.trim();
         // Where a job switch works: "" here, "quietest", or a space id.
         if (typeof change.zone === "string") entry.zone = change.zone.trim().slice(0, 80);
+        // Keep tool's helpers: our agents asked first for a kept tool, in order. An empty string clears them.
+        if (typeof change.from === "string") {
+          entry.from = [...new Set(change.from.split(",").map((s) => s.trim()).filter((s) => s && s !== agentId))].slice(0, 12).join(",");
+        }
         if (Object.keys(entry).length) clean[rule] = entry;
       }
       return NextResponse.json(

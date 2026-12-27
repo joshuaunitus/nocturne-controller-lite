@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { OfferView, TradeView } from "@/lib/mcity/agent-trades";
 import type { TransactionEvent } from "@/lib/mcity/ledger";
 import type { SavedOrder } from "@/lib/mcity/trade-orders";
@@ -22,7 +22,8 @@ import {
 } from "./trade/bits";
 import { SendCrystal, SendLimitNote } from "./trade/Crystal";
 import { DeskBar } from "./trade/DeskBar";
-import { Ledger } from "./trade/Ledger";
+import { Ledger, OurMoves, type LedgerLinks } from "./trade/Ledger";
+import { lookupOf, readLedger } from "./trade/ledger-read";
 import { Merchants } from "./trade/Merchants";
 import { OrderBar, type BuilderStart, type LiveDraft } from "./trade/OrderBar";
 import { TradeHall, type HallJump, type Scope } from "./trade/TradeHall";
@@ -78,10 +79,16 @@ export function Trade(props: {
   onAsked?: () => void;
   /** To the recipe book: a recipe or a material, with the way back here. */
   onOpenBook?: (ask: Omit<BookAsk, "nonce">) => void;
+  /** Every agent this server holds a key for: a move to or from one of them is not a trade, and has its own list. */
+  ours?: { id: string; name: string }[];
+  /** One of our agents opened in place, on this tab. */
+  onOurs?: (id: string) => void;
 }) {
   // A desk an agent: another agent's tab starts clean — its filters, its builder, its reads.
   return <TradeDesk key={props.agentId} {...props} />;
 }
+
+const NO_AGENTS: { id: string; name: string }[] = [];
 
 function TradeDesk({
   agentId,
@@ -89,6 +96,8 @@ function TradeDesk({
   ask = null,
   onAsked,
   onOpenBook,
+  ours = NO_AGENTS,
+  onOurs,
 }: {
   agentId: string;
   /** From the dashboard's snapshot poll, which already carries it. */
@@ -96,6 +105,8 @@ function TradeDesk({
   ask?: TradeAsk | null;
   onAsked?: () => void;
   onOpenBook?: (ask: Omit<BookAsk, "nonce">) => void;
+  ours?: { id: string; name: string }[];
+  onOurs?: (id: string) => void;
 }) {
   const { surface, control, offline, note, setNote, busy, load, act, post } = useControl(agentId);
   const now = useNow(5_000);
@@ -282,6 +293,14 @@ function TradeDesk({
     setTimeout(() => reveal(toBar ? barRef.current : hallRef.current), 60);
   }, [ask, asked, ready, onAsked]);
 
+  // The ledger read into its parts, with the hall's items for their pictures, and split: a move to or from one of
+  // our own agents is not a trade, and has a list of its own.
+  const [trades, between] = useMemo(() => {
+    const items = view ? [...view.catalog, ...view.bag, ...view.offers.flatMap((o) => [o.give, o.want])] : [];
+    const rows = readLedger(transactions, lookupOf(items, ours));
+    return [rows.filter((r) => !r.who?.ours), rows.filter((r) => r.who?.ours)];
+  }, [transactions, view, ours]);
+
   if (offline) {
     return (
       <Panel title="Trade" subtitle="Agent is dormant">
@@ -386,6 +405,17 @@ function TradeDesk({
     setTimeout(() => reveal(hallRef.current), 30);
   };
 
+  /** Every offer with an item, in the hall: from the order bar, and from an item in the ledger. */
+  const showInHall = (itemId: string) => {
+    setScope("all");
+    setSide("any");
+    setFocus(itemId);
+    setJump({ nonce: Date.now(), sort: null });
+    setTimeout(() => reveal(hallRef.current), 30);
+  };
+
+  const ledgerLinks: LedgerLinks = { view, onItem: showInHall, onOurs };
+
   return (
     <div className="space-y-4">
       <ControlNotice armed={control.armed} canControl={control.canControl} waiting={!!control.waiting} />
@@ -423,13 +453,7 @@ function TradeDesk({
           onUsedOrder={(id) => void ordersCall({ op: "used", id })}
           onAcceptAs={(taker, o) => void acceptAs(taker, o)}
           acceptingAs={acceptingAs}
-          onFocus={(itemId) => {
-            setScope("all");
-            setSide("any");
-            setFocus(itemId);
-            setJump({ nonce: Date.now(), sort: null });
-            setTimeout(() => reveal(hallRef.current), 30);
-          }}
+          onFocus={showInHall}
           onBook={openBook}
           onDraftChange={noteDraft}
           onRetryOrders={() => void ordersCall()}
@@ -506,7 +530,8 @@ function TradeDesk({
         </div>
       </div>
 
-      <Ledger entries={transactions} />
+      <Ledger rows={trades} links={ledgerLinks} />
+      <OurMoves rows={between} links={ledgerLinks} />
     </div>
   );
 }

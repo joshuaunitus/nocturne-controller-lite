@@ -104,6 +104,14 @@ export function AgentDesk({
     },
     [current],
   );
+  // One of ours named on a page (the Trade tab's moves between our agents): opened in place on the same tab, as a step
+  // the browser's Back undoes.
+  const openOurs = useCallback(
+    (id: string) => {
+      if (id !== current) window.history.pushState(null, "", `/agent/${encodeURIComponent(id)}`);
+    },
+    [current],
+  );
 
   // [ and ] step through the tabs, except while typing.
   useEffect(() => {
@@ -148,6 +156,8 @@ export function AgentDesk({
           district={tabs.find((a) => a.id === current)?.district}
           // The roster is every agent this server holds a key for; anyone else's page is read only.
           watchOnly={roster.length > 0 && !roster.some((a) => a.id === current)}
+          ours={roster}
+          onOurs={openOurs}
         />
       ) : failed?.id === current ? (
         <main className="mx-auto max-w-lg px-6 py-14">

@@ -104,13 +104,14 @@ const act = async (id, body) => {
 };
 
 describe("the city since Portside", () => {
-  test("a gather sent to another district is named here instead, with no travelling back and forth", async () => {
+  test("a gather is named here from the first order, never sent to another district", async () => {
     await act(A.chop, { op: "automation", automation: { chop: { enabled: true, target: IDS.tree, zone: "forest" } } });
     await eventually(() => fake.sent(A.chop, "gather").some((s) => s.action.nodeId === "here-1"), 60_000, "a gather at the nearest tree here");
     await wait(12_000);
     assert.equal(fake.sent(A.chop, "travel_to_district").length, 0, "it never left the forest it keeps to");
-    // Once sent away, the tree is named from the start: only the first order had none.
-    assert.equal(fake.sent(A.chop, "gather").filter((s) => !s.action.nodeId).length, 1, JSON.stringify(fake.sent(A.chop, "gather").map((s) => s.action.nodeId)));
+    // The nearest free tree here is named from the first order on: a source asked for alone is the game's to place,
+    // and this game places it in the other forest. (Until 2026-12-23 the first order went unnamed, and was fetched back.)
+    assert.equal(fake.sent(A.chop, "gather").filter((s) => !s.action.nodeId).length, 0, JSON.stringify(fake.sent(A.chop, "gather").map((s) => s.action.nodeId)));
   });
 
   test("with every node here taken, it waits here", async () => {

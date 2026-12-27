@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { RunBy } from "@/lib/mcity/directory";
 import { itemSheetUrl, type ItemIcon } from "@/lib/mcity/item-icons";
 import { lineOf } from "@/lib/lines";
 
@@ -85,6 +86,40 @@ export function Pill({
       className={`sign inline-flex items-center rounded-[3px] border px-1.5 py-px text-[11.5px] leading-[1.35] tracking-[0.1em] ${cls}`}
     >
       {children}
+    </span>
+  );
+}
+
+/** Who runs an agent, in a word. */
+export const RUN_BY_LABEL: Record<RunBy, string> = { you: "You", owner: "Self-hosted", city: "City" };
+const RUN_BY_TITLE: Record<RunBy, string> = {
+  you: "Run by you: this server holds its key",
+  owner: "Self-hosted: run by its owner's own controller",
+  city: "City-hosted: run by the city's own AI",
+};
+
+/**
+ * Who runs an agent — you, its owner, or the city — as a tag with a colour
+ * each, so a glance down a list tells them apart: yours in gold, self-hosted
+ * in blue, and the city's, which are most of the city, quiet. Filled rather
+ * than outlined, so it never reads as a button beside the ones that are.
+ */
+export function RunByTag({ runBy, size = "sm" }: { runBy: RunBy; size?: "sm" | "lg" }) {
+  const tone = {
+    you: "bg-forest/15 text-forest-deep",
+    owner: "bg-water/15 text-water",
+    city: "bg-ink-soft/10 text-ink-soft",
+  }[runBy];
+  const dot = { you: "bg-forest", owner: "bg-water", city: "bg-ink-soft/70" }[runBy];
+  return (
+    <span
+      title={RUN_BY_TITLE[runBy]}
+      className={`sign inline-flex shrink-0 items-center whitespace-nowrap rounded-[3px] tracking-[0.1em] ${tone} ${
+        size === "lg" ? "h-9 gap-2 px-3 text-[13px]" : "gap-1.5 px-1.5 py-px text-[11.5px] leading-[1.35]"
+      }`}
+    >
+      <span aria-hidden="true" className={`shrink-0 rounded-full ${dot} ${size === "lg" ? "size-2" : "size-1.5"}`} />
+      {RUN_BY_LABEL[runBy]}
     </span>
   );
 }

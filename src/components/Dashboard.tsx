@@ -2,7 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { AgentSnapshot, ResolvedSkill } from "@/lib/mcity/snapshot";
-import { AutoSwitch, Empty, LineBadge, Meter, Panel, Pill } from "./primitives";
+import { AutoSwitch, Empty, LineBadge, Meter, Panel, Pill, RunByTag } from "./primitives";
 import { SkillLevels } from "./SkillLevels";
 import { Control } from "./Control";
 import { Crafting } from "./Crafting";
@@ -59,6 +59,8 @@ export function Dashboard({
   onSnapshot,
   district,
   watchOnly = false,
+  ours,
+  onOurs,
 }: {
   agentId: string;
   initial: AgentSnapshot;
@@ -71,6 +73,10 @@ export function Dashboard({
   district?: string | null;
   /** Not one of ours: this server holds no key for it, so its page is read only. */
   watchOnly?: boolean;
+  /** Every agent this server holds a key for (the roster): the Trade tab keeps moves between them apart from trades. */
+  ours?: { id: string; name: string }[];
+  /** One of ours opened in place, keeping the tab. */
+  onOurs?: (id: string) => void;
 }) {
   const [snap, setSnap] = useState<AgentSnapshot>(initial);
   // Who the Pad asked to open a chat with, until Social has done it.
@@ -271,7 +277,7 @@ export function Dashboard({
           <Crafting agentId={agentId} openAsk={bookAsk} onRecipeOpened={recipeOpened} onTrade={openTrade} onInventory={openInventory} />
         )}
         {tab === "Trade" && (
-          <Trade agentId={agentId} transactions={snap.transactionLog} ask={tradeAsk} onAsked={tradeAsked} onOpenBook={openBook} />
+          <Trade agentId={agentId} transactions={snap.transactionLog} ask={tradeAsk} onAsked={tradeAsked} onOpenBook={openBook} ours={ours} onOurs={onOurs} />
         )}
         {tab === "Social" && <SocialTab agentId={agentId} openPartner={chatWith} onOpened={chatOpened} />}
         {tab === "Progress" && <ProgressTab snap={snap} onOpenBook={(itemId) => openBook({ itemId })} />}
@@ -399,6 +405,8 @@ function TopBar({
             so it sits with its name rather than on one tab. */}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <h1 className="truncate text-[44px] leading-[0.95] sm:text-[56px]">{snap.identity.name}</h1>
+          {/* Who runs it, straight after the name: whose it is comes before what can be done with it. */}
+          {snap.runBy ? <RunByTag runBy={snap.runBy} size="lg" /> : null}
           <AgentControls agentId={snap.identity.id} />
           {/* The game's own camera, following this agent. It opens in a tab
               of its own: midnight.city allows itself to be framed only by
@@ -791,7 +799,9 @@ function ProgressTab({ snap, onOpenBook }: { snap: AgentSnapshot; onOpenBook?: (
     .filter((s) => s.xp > 0)
     .sort((a, b) => b.level - a.level || b.xp - a.xp);
   const untrained = snap.skills.filter((s) => s.xp === 0);
-  const totalLevel = snap.skills.reduce((n, s) => n + s.level, 0);
+  // Trained skills only: the game gives a skill never used level 1 at 0 XP, and counting
+  // those added 18 levels to an agent with one skill at 62 (read 80, 2026-12-25).
+  const totalLevel = trained.reduce((n, s) => n + s.level, 0);
   const totalXp = snap.skills.reduce((n, s) => n + s.xp, 0);
   const training = snap.skills.find((s) => s.id === snap.trainingSkillId) ?? null;
   const best = trained[0] ?? null;
@@ -819,7 +829,7 @@ function ProgressTab({ snap, onOpenBook }: { snap: AgentSnapshot; onOpenBook?: (
                 page already; the pace an agent is earning at is shown nowhere
                 else, and is the thing worth checking on a skills page. */}
             <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-              <Stat label="Total level" value={totalLevel.toLocaleString()} note="every skill added up" />
+              <Stat label="Total level" value={totalLevel.toLocaleString()} note="trained skills added up" />
               <Stat label="Total experience" value={totalXp.toLocaleString()} note="earned across them all" />
               <Stat
                 label="Best skill"

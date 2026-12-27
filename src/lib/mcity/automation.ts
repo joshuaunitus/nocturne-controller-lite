@@ -13,13 +13,21 @@ import {
   getNeeds,
   getProgression,
   getResources,
+  getSourceNodes,
   getStaticWorld,
   getTransitRoutes,
   type WorldGeometry,
 } from "./client";
 import { toolOffers, type ToolOffer } from "./item-info";
 import { bestSeller, merchantTieRank, nearTo } from "./merchant-choice";
-import { MAX_BATCHES_PER_ORDER, craftQueueActive, dropCraftQueue } from "./craft-queue";
+import {
+  MAX_BATCHES_PER_ORDER,
+  craftFirst,
+  craftFor,
+  craftJobNow,
+  craftQueueActive,
+  dropCraftQueue,
+} from "./craft-queue";
 import { healCanWait, pickHeal } from "@/lib/heal-pick";
 import { eatable, gameFoodIds, noteMeal, noteRefusedMeal } from "./meals";
 import { saleCrystal } from "./sale-fee";
@@ -38,19 +46,22 @@ import {
   stopWaiting,
   submitAction,
   submitOnce,
+  tradeRefusal,
   worthWaiting,
   type ActionOutcome,
 } from "./control";
 import { agentLists } from "./persist";
+import { resolveAgentName } from "./agent-names";
 import { heldAction, safetyHold, type SafetyHold } from "./safety-stop";
 import { shared } from "./shared";
 import { letGo, ownerOf } from "./ownership";
 import { easiestSpace, onFoot } from "./landing";
+import { nextPull, sourceFor, steerPull, steerRoom, type NextPull, type OfferWalk } from "./pull-steer";
 import { districtOf } from "./places";
 import { msUntilSetOff, trainHolding } from "./train";
 import { benchOf, travelBeatsWalking, walkOverIsShorter } from "./travel";
 import { QUIETEST, zoneToGo } from "./work-zones";
-import type { ActiveAction, InventoryResponse, Position, ProgressionResponse } from "./types";
+import type { ActiveAction, InventoryResponse, NeedsResponse, Position, ProgressionResponse } from "./types";
 import { writeAtomic } from "./write-atomic";
 import { dataPath } from "./data-dir";
 
@@ -161,8 +172,9 @@ export interface RuleConfig {
   /** Absent on rules that have nothing to tune, like keeping work running. */
   threshold?: number;
   /**
-   * What a rule is aimed at: for a gathering switch the source it works —
-   * empty or absent means any, whichever has the most room — for Keep tool
+   * What a rule is aimed at: for a gathering switch the sources it may work,
+   * joined by commas — an allow list, the nearest free node with any of them
+   * next; empty or absent means any, whichever has the most room — for Keep tool
    * the tools kept.
    */
   target?: string;
@@ -180,6 +192,11 @@ export interface RuleConfig {
    * See work-zones.ts.
    */
   zone?: string;
+  /**
+   * For Keep tool: other agents of ours asked for a kept tool before this one makes or buys it, in order, ids joined
+   * by commas — a spare sent across, or one made at their bench (see askHelpers). Empty or absent: none.
+   */
+  from?: string;
 }
 
 export interface AutomationConfig {
@@ -260,6 +277,10 @@ export interface AutomationConfig {
 /** The tools a keep-a-tool switch is set to keep. */
 export const keptTools = (c: AutomationConfig): string[] =>
   c.tools.enabled ? (c.tools.target ?? "").split(",").map((t) => t.trim()).filter(Boolean) : [];
+
+/** The agents Keep tool asks first for a kept tool, in order (RuleConfig.from). */
+export const toolHelpers = (c: AutomationConfig): string[] =>
+  (c.tools.from ?? "").split(",").map((t) => t.trim()).filter(Boolean);
 
 /**
  * Gather skills with a keep-going switch.
@@ -602,10 +623,15 @@ const passes = shared("automation-passes", () => new Map<string, Promise<void>>(
  * seconds regardless. The second pass then reads the same unchanged state —
  * still overloaded, because the sale has not landed — and sells again.
  */
-async function tick(agentId: string): Promise<void> {
+async function tick(agentId: string, quick?: { watch: PullWatch; read?: NeedsResponse | null }): Promise<void> {
   if (inFlight.has(agentId)) return;
   inFlight.add(agentId);
-  const pass = runPass(agentId);
+  // A look at a pull's end may send the next straight away (quickPull); else, or when it cannot, the full pass.
+  const pass = quick
+    ? quickPull(agentId, quick.watch, quick.read)
+        .catch(() => false)
+        .then((done) => (done ? undefined : runPass(agentId)))
+    : runPass(agentId);
   passes.set(agentId, pass.catch(() => undefined));
   try {
     await pass;
@@ -755,36 +781,7 @@ function notePullStart(orderedAt: number, startedAtMs: number): boolean {
 const lastNode = shared("automation-last-node", () => new Map<string, { nodeId: string; atMs: number }>());
 /** Older than this, the node has regrown or the agent has moved on: the game picks. */
 const LAST_NODE_FRESH_MS = 60_000;
-/**
- * How far to walk to a free node rather than wait at a spent one. A node
- * regrows in ten seconds or so and a tile is half a second, so anything
- * nearer than the wait is worth it, with room for somebody getting there first.
- */
-const FREE_NODE_WITHIN = 6;
-
-/**
- * A node gives five or six pulls and then regrows, and the game holds the
- * agent at the one it just worked until it has: ten seconds at the bed every
- * fifth or sixth pull, a fifth of an agent's time once the looks kept time
- * (2026-11-10), with free beds a tile away. A spent node drops out of the
- * source's available ones, so when the node just worked is not among them and
- * another is near, that one is named. Null leaves the choice to the game, as
- * before: nothing known of the last node, it still has pulls, or nothing free
- * is close.
- */
-function freeNodeNear(agentId: string, source: ProgressionResponse["capabilities"]["sources"][number], at: Position): string | null {
-  const last = lastNode.get(agentId);
-  if (!last || Date.now() - last.atMs > LAST_NODE_FRESH_MS) return null;
-  if (!source.nodeIds.includes(last.nodeId) || source.availableNodeIds.includes(last.nodeId)) return null;
-  let best: { id: string; steps: number } | null = null;
-  for (const id of source.availableNodeIds) {
-    const p = nodePlaces.byId.get(id);
-    if (!p || p.spaceId !== at.spaceId) continue;
-    const steps = Math.abs(p.x - at.x) + Math.abs(p.y - at.y);
-    if (steps <= FREE_NODE_WITHIN && (!best || steps < best.steps)) best = { id, steps };
-  }
-  return best?.id ?? null;
-}
+// How far to walk to a free node rather than wait at a spent one: FREE_NODE_WITHIN in pull-steer.ts (see nextHere).
 
 function dropPullWatch(agentId: string): void {
   const was = pullWatch.get(agentId);
@@ -798,9 +795,18 @@ const pullUnderWay = (action: ActiveAction | null) =>
     ? { startedAtMs: action.startedAtMs, endsAtMs: action.endsAtMs }
     : null;
 
-/** A look of its own, once any pass under way is done — that one read the agent before the pull ended. */
-async function lookNow(agentId: string, watch: PullWatch): Promise<void> {
+/**
+ * A look of its own, once any pass under way is done — that one read the agent before the pull ended. A quick one
+ * when it may be (quickPull), with the read that saw the pull end when there is one; else the full look.
+ */
+async function lookNow(agentId: string, watch: PullWatch, read?: NeedsResponse | null): Promise<void> {
   watch.timer = null;
+  await passes.get(agentId);
+  await tick(agentId, { watch, read }).catch(() => null);
+}
+
+/** A full look as soon as the pass under way is done, leaving any look set for a pull's end as it is. */
+async function lookSoon(agentId: string): Promise<void> {
   await passes.get(agentId);
   await tick(agentId).catch(() => null);
 }
@@ -861,10 +867,16 @@ function notePull(agentId: string, action: ActiveAction | null, lookedAt: number
  * all, the game refused it or let it drop, and that is left to the loop —
  * looked at again at once, a pull the game keeps refusing would be sent
  * every second.
+ *
+ * A gathering switch's pull carries its source (`sourceId`) and the node it
+ * was sent to (`sentTo`), and is followed on its way: moved by the game to
+ * another node, or held waiting, it is looked at straight away, where the
+ * switch may name a nearer one (steerOrder).
  */
-function watchPull(agentId: string, orderedAt: number): void {
+function watchPull(agentId: string, orderedAt: number, sourceId?: string, sentTo: string | null = null): void {
   const sentAt = Date.now();
   dropPullWatch(agentId);
+  orderSent(agentId, sourceId, orderedAt, sentTo);
   const mine: PullWatch = { timer: null, quietUntil: sentAt + PULL_PEEK_MS + PULL_PEEK_AGAIN_MS, pull: null, lookAt: 0, early: 0 };
   pullWatch.set(agentId, mine);
   let seen = false;
@@ -882,6 +894,8 @@ function watchPull(agentId: string, orderedAt: number): void {
     if (pullWatch.get(agentId) !== mine) return;
     const action = needs ? needs.agent.activeAction : undefined;
     const pull = action ? pullUnderWay(action) : null;
+    // Moved or held by the game: a full look now, which may send it nearer, rather than at the loop's next.
+    if (sourceId && noteOrder(agentId, action, needs?.tick)) void lookSoon(agentId);
     if (action && pull && notePullStart(orderedAt, pull.startedAtMs)) {
       notePull(agentId, action, lookedAt);
     } else if (pull) {
@@ -891,13 +905,271 @@ function watchPull(agentId: string, orderedAt: number): void {
       seen = true;
       if (Date.now() - sentAt < PULL_PEEK_FOR_MS) ask(PULL_PEEK_AGAIN_MS);
     } else if (seen && action === null) {
-      void lookNow(agentId, mine);
+      void lookNow(agentId, mine, needs);
     } else if (!seen && asked < 2 && !action) {
       // Not started yet, or the read failed: once more.
       ask(PULL_PEEK_AGAIN_MS / 2);
     }
   };
   ask(PULL_PEEK_MS);
+}
+
+/* ---------- A switch's own pulls, and where they go ---------- */
+
+/**
+ * The pull a gathering switch sent last, as the game took it: its actionId, the node it was sent to and the one the
+ * game has it at, and since when the game has held it waiting. The game can move an order to a node far off, and hold
+ * one at a node that is taken or spent; both are weighed against the free nodes near (pull-steer.ts, `steerPull`).
+ */
+interface PullOrder {
+  sentAtMs: number;
+  sourceId: string;
+  /** The node named in it. Null when it named none, and where it goes is the game's choice. */
+  sentTo: string | null;
+  /** The order before, so an old read still showing it is not taken for this one. */
+  before: string | null;
+  actionId: string | null;
+  /** The node the game last had it at, or on its way to. */
+  target: string | null;
+  heldSinceMs: number | null;
+  /**
+   * The newest tick of a read that showed it under way. A read that says the agent is idle is believed only if it is
+   * newer: one from a server running behind can show the moment before the order started (client.ts lets reads up to
+   * eight ticks old through), and a pull sent on it would cut off the one under way.
+   */
+  seenTick: number | null;
+  /** Looked at straight away once for each: the game moving it, the game holding it. */
+  saidMoved: boolean;
+  saidHeld: boolean;
+}
+const pullOrders = shared("automation-pull-orders-2", () => new Map<string, PullOrder>());
+/** When each agent's pulls were last sent elsewhere (see STEERS_MOST). */
+const steeredAt = shared("automation-steered-at", () => new Map<string, number[]>());
+/** When each agent last worked each source, so that a node with several of those picked gives each in its time (sourceFor). */
+const sourcesWorked = shared("automation-sources-worked", () => new Map<string, Map<string, number>>());
+
+function workedBy(agentId: string): Map<string, number> {
+  const known = sourcesWorked.get(agentId);
+  if (known) return known;
+  const none = new Map<string, number>();
+  sourcesWorked.set(agentId, none);
+  return none;
+}
+
+/** A gather sent by a switch, with its source and node; one sent by anything else (a food run) is not followed. */
+function orderSent(agentId: string, sourceId: string | undefined, sentAtMs: number, sentTo: string | null): void {
+  const before = pullOrders.get(agentId)?.actionId ?? null;
+  if (!sourceId) {
+    pullOrders.delete(agentId);
+    return;
+  }
+  pullOrders.set(agentId, { sentAtMs, sourceId, sentTo, before, actionId: null, target: null, heldSinceMs: null, seenTick: null, saidMoved: false, saidHeld: false });
+}
+
+/**
+ * What a read (answered at `tick`) says of the switch's last order. The first gather seen after it went, other than
+ * the one before and not started before it was sent, is that order. "moved" once when the game walks it to another node
+ * than it was sent to, "held" once when the game starts holding it; else null.
+ */
+function noteOrder(agentId: string, action: ActiveAction | null | undefined, tick?: number): "moved" | "held" | null {
+  const order = pullOrders.get(agentId);
+  if (!order || action?.kind !== "gather") return null;
+  if (order.actionId === null) {
+    if (action.actionId === order.before || Date.now() - order.sentAtMs > PULL_PEEK_FOR_MS) return null;
+    // Started longer before it was sent than this clock runs ahead of the game's: an older order.
+    const ahead = pullClock.ahead.length ? Math.max(...pullClock.ahead) : null;
+    if (ahead !== null && action.startedAtMs !== null && order.sentAtMs - action.startedAtMs > ahead + PULL_CLOCK_JUMP_MS) return null;
+    order.actionId = action.actionId;
+  }
+  if (action.actionId !== order.actionId) return null;
+  if (typeof tick === "number") order.seenTick = Math.max(order.seenTick ?? tick, tick);
+  order.target = action.engageTargetId ?? order.target;
+  if (action.phase === "active") workedBy(agentId).set(order.sourceId, Date.now());
+  if (action.phase !== "waiting") order.heldSinceMs = null;
+  else order.heldSinceMs ??= Date.now();
+  // Walking with no node given is the game taking it to another space (seen 2026-12-23): moved, if it was sent to one.
+  const elsewhere = action.engageTargetId ? action.engageTargetId !== order.sentTo : order.sentTo !== null;
+  if (action.phase === "traveling" && elsewhere && !order.saidMoved) {
+    order.saidMoved = true;
+    return "moved";
+  }
+  if (action.phase === "waiting" && !order.saidHeld) {
+    order.saidHeld = true;
+    return "held";
+  }
+  return null;
+}
+
+/**
+ * A switch's pull on its way or held, sent to a nearer free node when the game chose one far off or holds it where
+ * walking to a free one beats the wait (pull-steer.ts). `picked` is what the switch may work: a node with any of it
+ * will do, and with none picked, one with the order's own source. True when it sent.
+ */
+async function steerOrder(
+  agentId: string,
+  rule: string,
+  label: string,
+  progression: ProgressionResponse,
+  action: ActiveAction,
+  picked: Source[],
+): Promise<boolean> {
+  const order = pullOrders.get(agentId);
+  if (!order || order.actionId !== action.actionId) return false;
+  const targetId = action.engageTargetId;
+  // On its way to the node it was sent to: left be (steerPull).
+  if (action.phase !== "waiting" && targetId !== null && targetId === order.sentTo) return false;
+  const sources = picked.length ? picked : progression.capabilities.sources.filter((s) => s.sourceId === order.sourceId && s.failureReason === null);
+  if (!sources.length) return false;
+  const at = progression.agent.position;
+  await knowNodePlaces(agentId);
+  const place = targetId ? nodePlaces.byId.get(targetId) : undefined;
+  const goingTo = place?.spaceId ?? (action.destination as Position | null | undefined)?.spaceId ?? at.spaceId;
+  const leaving = goingTo !== at.spaceId;
+  // Headed for another space: the hops and zones have that, unless it was sent to a node here and the game moved it.
+  if (leaving && (!order.sentTo || nodePlaces.byId.get(order.sentTo)?.spaceId !== at.spaceId)) return false;
+  const walk = onFoot((await getStaticWorld()).world, at.spaceId, at);
+  const emptied = !!targetId && lastNode.get(agentId)?.nodeId === targetId;
+  const steer = steerPull({
+    phase: action.phase,
+    target: leaving ? { id: goingTo, steps: Infinity } : place && targetId ? { id: targetId, steps: walk(place) } : null,
+    sentTo: order.sentTo,
+    free: await offersHere(agentId, sources, at, [targetId, order.sentTo], walk),
+    heldMs: order.heldSinceMs === null ? 0 : Date.now() - order.heldSinceMs,
+    emptied,
+  });
+  if (!steer) return false;
+  const now = Date.now();
+  const { recent, room } = steerRoom(steeredAt.get(agentId) ?? [], now);
+  steeredAt.set(agentId, recent);
+  if (!room || !withinRateLimit(agentId, GATHER_ACTIONS_PER_MINUTE, "gather")) return false;
+  steeredAt.set(agentId, [...recent, now]);
+  noteAction(agentId, "gather");
+  const nodeId = steer.node.id;
+  const sourceId = sourceFor(steer.node.sourceIds, workedBy(agentId));
+  nameNode(nodeId, agentId);
+  try {
+    const outcome = await submitAction(agentId, { kind: "gather", sourceId, nodeId }, { confirm: false });
+    if (outcome.status === "failed") {
+      record(agentId, rule, "note", `Could not send ${label.toLowerCase()} to a nearer node: ${outcome.detail}`);
+    } else {
+      // Another node is another turn (nextPull).
+      lastGathered.set(`${agentId}:${rule}`, { sourceId, pulls: 1 });
+      watchPull(agentId, now, sourceId, nodeId);
+      record(
+        agentId,
+        rule,
+        "acted",
+        steer.why === "moved"
+          ? `${label} — the game sent its pull to a node far off; named a free one nearer.`
+          : `${label} — waiting at a ${emptied ? "spent" : "taken"} node; named a free one nearer.`,
+        { fold: true },
+      );
+    }
+  } catch (err) {
+    record(agentId, rule, "note", `Could not send ${label.toLowerCase()} to a nearer node: ${err instanceof Error ? err.message : "unknown"}`);
+  }
+  return true;
+}
+
+/**
+ * What the last full look found, for the rest of a gathering switch's turn: the next pull may go the moment a read
+ * says the last is over (`quickPull`).
+ */
+interface QuickPlan {
+  rule: (typeof GATHER_RULES)[number]["rule"];
+  label: string;
+  sourceId: string;
+  /** The pulls in the turn; the next source is the full look's to pick. */
+  turnLength: number;
+  spaceId: string;
+  /** The switch as it was set, so a change made since goes to the full look. */
+  zone: string | undefined;
+  target: string | undefined;
+  /** The log's line for the pulls, folded into. */
+  line: string;
+  /** When a full look last found nothing to do but this. */
+  passAtMs: number;
+}
+const quickPlans = shared("automation-quick-plans", () => new Map<string, QuickPlan>());
+/** Every switch is weighed by a full look at least this often, between the quick pulls. */
+const QUICK_FOR_MS = 20_000;
+/** The longest a quick pull is held up for the word on its node: well inside the two ticks the game takes between pulls. */
+const QUICK_NODES_MS = 350;
+
+/**
+ * The next pull of a turn, the moment a read says the last is over. A full look reads three things, one the whole of
+ * the agent's progression (900 KB), and weighs every switch before it sends: watched on the public feed (2026-12-19,
+ * 460 pulls), the game counted two ticks of the agent standing idle after nearly every pull, and one tick only five
+ * times, where the job loses none. Here the agent's needs, the smallest read there is, says the pull is over, and the
+ * next goes.
+ *
+ * Only in the middle of a turn, after a full look that found nothing for any other switch to do, and no longer than
+ * QUICK_FOR_MS after it: the turn's next source, an emptied node, eating, selling, a line to say, a plan or a trip
+ * are the full look's. Never while the pull is still going: a pull sent then would cut it off ("a new accepted common
+ * action can replace current travel or timed work"). True when it dealt with the look; false leaves it to the full one.
+ *
+ * Nor at a node with nothing left. Others work it too, so it runs dry in the middle of a turn, and a pull asked for there
+ * is held until it grows back: 28 of 149 pulls in two recordings (2026-12-20 and 12-23), for two to six ticks where it was
+ * then sent on and sixteen where it was not. So a light read of the source's free nodes goes out along with the other.
+ */
+async function quickPull(agentId: string, watch: PullWatch, read?: NeedsResponse | null): Promise<boolean> {
+  const plan = quickPlans.get(agentId);
+  if (!plan || Date.now() - plan.passAtMs > QUICK_FOR_MS) return false;
+  if (ownerOf(agentId) || !inControl(agentId) || safetyHold(agentId)) return false;
+  if (craftQueueActive(agentId) || toolTrips.has(agentId) || hops.has(agentId) || foodRuns.has(agentId)) return false;
+  if (Date.now() < (handsOffUntil.get(agentId) ?? 0)) return false;
+  const config = await getAutomation(agentId);
+  const switched = config[plan.rule];
+  if (!switched.enabled || switched.zone !== plan.zone || switched.target !== plan.target || tickRate(config) !== GATHER_TICK_MS) return false;
+  const turnKey = `${agentId}:${plan.rule}`;
+  const turn = lastGathered.get(turnKey);
+  if (!turn || turn.sourceId !== plan.sourceId || turn.pulls >= plan.turnLength) return false;
+  const lookedAt = Date.now();
+  const nodesNow = Promise.race([getSourceNodes(agentId, plan.sourceId).catch(() => null), sleep(QUICK_NODES_MS).then(() => null)]);
+  const needs = read ?? (await getNeeds(agentId).catch(() => null));
+  if (!needs) return false;
+  const agent = needs.agent;
+  const order = pullOrders.get(agentId);
+  if (agent.activeAction) {
+    noteOrder(agentId, agent.activeAction, needs.tick);
+    // The pull looked for, still going: notePull looks again a moment on. Anything else is the full look's.
+    const pull = pullUnderWay(agent.activeAction);
+    if (pull && watch.pull !== null && pull.startedAtMs === watch.pull) {
+      notePull(agentId, agent.activeAction, lookedAt);
+      return true;
+    }
+    return false;
+  }
+  // Idle on a read newer than one that showed the order under way: it is over. Else this read may be an old one.
+  if (!order?.actionId || order.seenTick === null || needs.tick <= order.seenTick) return false;
+  // Over, so the look was in time (notePull leans the next a little earlier, as for a full look).
+  notePull(agentId, null, lookedAt);
+  if (agent.isPerformingJob || agent.activeModule?.locksCommonActions || agent.position.spaceId !== plan.spaceId) return false;
+  if (config.eat.enabled && needs.hunger.value >= (config.eat.threshold ?? EAT_AT)) return false;
+  if (!withinRateLimit(agentId, GATHER_ACTIONS_PER_MINUTE, "gather")) return false;
+  // The node just worked, named: asked for the source alone, the game may choose one in another space.
+  const nodeId = order.target ?? order.sentTo;
+  // Run dry, or somebody has it: the next is the full look's. Not known in time, it is asked for as if it had more.
+  const free = (await nodesNow)?.capabilities?.sources?.find((s) => s.sourceId === plan.sourceId)?.availableNodeIds;
+  if (nodeId && free && !free.includes(nodeId)) return false;
+  const orderedAt = Date.now();
+  let outcome: Awaited<ReturnType<typeof submitAction>>;
+  try {
+    outcome = await submitAction(agentId, nodeId ? { kind: "gather", sourceId: plan.sourceId, nodeId } : { kind: "gather", sourceId: plan.sourceId }, { confirm: false });
+  } catch {
+    // Not sent (held by the safety stop, or no lease): the full look meets it too, and says so.
+    return false;
+  }
+  noteAction(agentId, "gather");
+  if (outcome.status === "failed") {
+    quickPlans.delete(agentId);
+    record(agentId, plan.rule, "note", `Could not ${plan.label.toLowerCase()}: ${outcome.detail}`);
+    return true;
+  }
+  lastGathered.set(turnKey, { sourceId: plan.sourceId, pulls: turn.pulls + 1 });
+  watchPull(agentId, orderedAt, plan.sourceId, nodeId);
+  record(agentId, plan.rule, "acted", plan.line, { fold: true });
+  return true;
 }
 
 /** Whether the city's own map, read and with people on it, does not have this agent. */
@@ -985,6 +1257,8 @@ async function runPass(agentId: string): Promise<void> {
   // for a gathering switch, and for the fishing a food run does.
   if (GATHER_RULES.some((g) => config[g.rule].enabled) || foodRuns.has(agentId)) {
     notePull(agentId, progression.agent.activeAction, lookedAt);
+    // Where the switch's own order is, for the gathering rule below (steerOrder).
+    noteOrder(agentId, progression.agent.activeAction, progression.tick);
   }
 
   if (progression.agent.activeModule?.locksCommonActions) {
@@ -1007,7 +1281,8 @@ async function runPass(agentId: string): Promise<void> {
   // eating and healing still happen.
   // A trip to buy a tool counts too: between its legs the agent stands idle
   // for a moment, and work restarting there would undo the trip.
-  const queued = craftQueueActive(agentId) || toolTrips.has(agentId) || hops.has(agentId);
+  // So does a kept tool being handed over between two of ours: a step of either's would replace the trade.
+  const queued = craftQueueActive(agentId) || toolTrips.has(agentId) || hops.has(agentId) || handingTool.has(agentId);
 
   /* ---------- Rule: heal ---------- */
 
@@ -1367,6 +1642,10 @@ async function runPass(agentId: string): Promise<void> {
     ? (skillOf.get(progression.activeWork.source_id) ?? null)
     : null;
 
+  // The quick pulls go on what a full look found, and only while it finds nothing else to do (quickPull).
+  const quick = quickPlans.get(agentId);
+  if (quick && (!config[quick.rule].enabled || actedThisTick || queued || restocking)) quickPlans.delete(agentId);
+
   for (const { rule, skill, label } of GATHER_RULES) {
     if (!config[rule].enabled || actedThisTick || queued || restocking) continue;
     if (Date.now() < (handsOffUntil.get(agentId) ?? 0)) continue;
@@ -1387,6 +1666,10 @@ async function runPass(agentId: string): Promise<void> {
     // by a trip crawled toward the Central taps. District travel is quick, so
     // it goes that way instead, and gathers once there.
     const here = progression.agent.position.spaceId;
+    // What it may work: the sources picked, of those open to the agent. With none picked it goes by room, below.
+    const sources = progression.capabilities.sources.filter((src) => src.skill === skill && src.failureReason === null);
+    const preferred = gatherTargets(config[rule].target);
+    const chosen = preferred.flatMap((id) => sources.filter((src) => src.sourceId === id));
     const headedTo = action?.destination as Position | null | undefined;
     const headed = headedTo?.spaceId;
     // But not from a zone it is set to keep to, nor with a node for it free where it stands (see strayed): sent
@@ -1398,8 +1681,8 @@ async function runPass(agentId: string): Promise<void> {
     if ((action?.kind === "gather" || action?.kind === "engage") && headed && (nextDoor || (await crossDistrict(here, headed)))) {
       await knowNodePlaces(agentId);
       const after = progression.activeWork?.source_id ?? lastGathered.get(`${agentId}:${rule}`)?.sourceId;
-      const wanted = progression.capabilities.sources.find((src) => src.sourceId === after);
-      recalled = pinnedHere || (!!wanted && freeHere(wanted, progression.agent.position).length > 0);
+      const wanted = chosen.length ? chosen : progression.capabilities.sources.filter((src) => src.sourceId === after);
+      recalled = pinnedHere || wanted.some((src) => freeHere(src, progression.agent.position).length > 0);
       if (recalled) {
         keepTo(agentId, here, STRAYED_MS);
       } else if (!walkOverIsShorter((await getStaticWorld()).world, progression.agent.position, headedTo!)) {
@@ -1410,16 +1693,27 @@ async function runPass(agentId: string): Promise<void> {
       // Else it is close to the border by now, and left to walk on over it.
     }
 
-    if (!recalled && ((engagedSkill === skill && !byJob) || (!idle && !engagedElsewhere))) continue;
+    // The switch's own pull on its way, or held at a node: the game's choice can go wrong in a crowd, and then a
+    // nearer node is named (steerOrder, pull-steer.ts).
+    if (!recalled && action?.kind === "gather" && action.phase !== "active" && engagedSkill === skill && !byJob) {
+      if (await steerOrder(agentId, rule, label, progression, action, chosen)) {
+        actedThisTick = true;
+        break;
+      }
+    }
+
+    if (!recalled && ((engagedSkill === skill && !byJob) || (!idle && !engagedElsewhere))) {
+      // At its own pull with nothing else to do: the quick pulls may go on.
+      const going = quickPlans.get(agentId);
+      if (going?.rule === rule && engagedSkill === skill && !byJob) going.passAtMs = Date.now();
+      continue;
+    }
 
     // One pull a look. The next look is set for when this pull ends (see
     // GATHER_TICK_MS) and sends the next, so the rule never queues pulls up
     // behind a walk and never waits on a confirm it does not need. A source
     // with every node taken is still worth asking for: the game queues the
     // agent at the site and starts it when one frees.
-    const sources = progression.capabilities.sources.filter(
-      (src) => src.skill === skill && src.failureReason === null,
-    );
     if (sources.length === 0) {
       record(agentId, rule, "note", `No ${skill} source is open to this agent.`);
       break;
@@ -1429,24 +1723,6 @@ async function runPass(agentId: string): Promise<void> {
       break;
     }
 
-    // Just landed here, or sent away from here before: only the nodes here count, and the nearest is named.
-    const staying = keptTo(agentId, here);
-    if (staying) await knowNodePlaces(agentId);
-    const free = (src: Source) => (staying ? freeHere(src, progression.agent.position) : src.availableNodeIds);
-
-    // The source is the choice that matters, and all the game needs: it
-    // walks the agent to the nearest free node offering it — the one just
-    // worked, while it has pulls left — claims it on arrival, and queues it at
-    // the site when every node is taken. A chosen source is worked even when
-    // full, then; with none chosen, the one with the most room.
-    //
-    // Several chosen take turns in the order picked. Each source has nodes of
-    // its own, a few tiles apart, so a turn is a node's worth of pulls — the
-    // game's `uses` for the source — rather than one, which would walk the
-    // agent between them every pull. A turn ends early when its source has
-    // no node free and another does.
-    const preferred = gatherTargets(config[rule].target);
-    const chosen = preferred.flatMap((id) => sources.filter((src) => src.sourceId === id));
     const closed = preferred.filter((id) => !chosen.some((src) => src.sourceId === id));
     if (closed.length) {
       record(
@@ -1458,39 +1734,34 @@ async function runPass(agentId: string): Promise<void> {
         }.`,
       );
     }
-    const turnKey = `${agentId}:${rule}`;
-    const turn = lastGathered.get(turnKey);
-    const current = chosen.find((src) => src.sourceId === turn?.sourceId);
-    const world = chosen.length > 1 ? await getStaticWorld().catch(() => null) : null;
-    const turnLength = (id: string) => world?.index.sources.get(id)?.uses ?? 5;
-    const anyFree = chosen.some((src) => free(src).length > 0);
-    const keepGoing =
-      current !== undefined &&
-      turn !== undefined &&
-      turn.pulls < turnLength(current.sourceId) &&
-      (free(current).length > 0 || !anyFree);
-    const after = chosen.findIndex((src) => src.sourceId === turn?.sourceId);
-    const turns = chosen.map((_, i) => chosen[(after + 1 + i) % chosen.length]);
-    // The most room here; with none here at all, the most anywhere.
-    const roomier = (x: Source, y: Source) =>
-      (free(y).length - free(x).length || y.availableNodeIds.length - x.availableNodeIds.length) > 0 ? y : x;
-    const pick = !chosen.length
-      ? sources.reduce(roomier)
-      : keepGoing
-        ? current
-        : (turns.find((src) => free(src).length > 0) ?? turns[0]);
-    lastGathered.set(turnKey, { sourceId: pick.sourceId, pulls: keepGoing ? turn.pulls + 1 : 1 });
 
-    // Set to a zone, or the quietest: there first, and the game's nearest
-    // free node from there.
+    // Set to a zone, or the quietest: there first, and the nearest free node from there.
     const zoned = await zoneMove(agentId, rule, label, config[rule].zone, progression, skill, preferred);
     if (zoned) {
       actedThisTick = true;
       break;
     }
 
-    // Its nodes are all in another district: hop there first.
-    const away = await awayFrom(agentId, progression.agent.position, pick.nodeIds, pick.availableNodeIds);
+    // The sources picked are an allow list: the nearest free node with any of them is next, and one with none of them
+    // is passed over (nextPull). They took turns until 2026-12-23, a node's worth of pulls each in the order picked,
+    // and in a crowd the nearest free node of the next was often far off with one of another's a step away. With none
+    // picked, it is the source with the most room: here, or with none here at all, anywhere.
+    const at = progression.agent.position;
+    // Just landed here, or sent away from here before: only the nodes here count.
+    const staying = keptTo(agentId, here);
+    if (staying) await knowNodePlaces(agentId);
+    const free = (src: Source) => (staying ? freeHere(src, at) : src.availableNodeIds);
+    const roomier = (x: Source, y: Source) =>
+      (free(y).length - free(x).length || y.availableNodeIds.length - x.availableNodeIds.length) > 0 ? y : x;
+    const list = chosen.length ? chosen : [sources.reduce(roomier)];
+    const catalogue = (await getStaticWorld().catch(() => null))?.index.sources;
+    const turnLength = (id: string) => catalogue?.get(id)?.uses ?? 5;
+    const turnKey = `${agentId}:${rule}`;
+    const next = await nextHere(agentId, list, at, lastGathered.get(turnKey) ?? null, turnLength).catch(() => null);
+
+    // None free here, and all of theirs in another district: hop there first.
+    const every = (ids: (src: Source) => string[]) => [...new Set(list.flatMap(ids))];
+    const away = next ? null : await awayFrom(agentId, at, every((src) => src.nodeIds), every((src) => src.availableNodeIds));
     if (away) {
       startHop(agentId, rule, label, away);
       actedThisTick = true;
@@ -1498,32 +1769,47 @@ async function runPass(agentId: string): Promise<void> {
     }
 
     // Every node taken in the zone it keeps to: asked for now, the game would send it to another. One frees in seconds.
-    if (staying && pinnedHere && nodePlaces.byId.size && !free(pick).length) {
+    if (pinnedHere && nodePlaces.byId.size && !list.some((src) => freeHere(src, at).length)) {
       if (idle) record(agentId, rule, "note", "Every one here is taken — waiting for one to free.", { fold: true });
       break;
     }
 
+    // Nothing here to name: the one longest unworked with a node free somewhere, and which node is the game's choice.
+    const somewhere = list.filter((src) => src.availableNodeIds.length > 0);
+    const sourceId = next?.sourceId ?? sourceFor((somewhere.length ? somewhere : list).map((src) => src.sourceId), workedBy(agentId));
+    const nodeId = next?.nodeId ?? null;
+    lastGathered.set(turnKey, { sourceId, pulls: next?.pulls ?? 1 });
+
     noteAction(agentId, "gather");
     actedThisTick = true;
-    const orderedAt = Date.now();
     try {
-      // The node just worked is spent and a free one is near: that one, not the wait.
-      const nodeId = freeNodeNear(agentId, pick, progression.agent.position) ?? (staying ? await nodeToName(agentId, pick, progression.agent.position) : null);
-      const outcome = await submitAction(
-        agentId,
-        nodeId ? { kind: "gather", sourceId: pick.sourceId, nodeId } : { kind: "gather", sourceId: pick.sourceId },
-        { confirm: false },
-      );
+      const orderedAt = Date.now();
+      const outcome = await submitAction(agentId, { kind: "gather", sourceId, ...(nodeId ? { nodeId } : {}) }, { confirm: false });
       if (outcome.status === "failed") {
+        quickPlans.delete(agentId);
         record(agentId, rule, "note", `Could not ${label.toLowerCase()}: ${outcome.detail}`);
       } else {
-        watchPull(agentId, orderedAt);
-        // One line for the turns rather than one a source, so the log folds
-        // them instead of alternating.
-        const working = chosen.length > 1 ? `${chosen.map((src) => src.sourceId.replace(/_/g, " ")).join(", ")}, taking turns` : pick.sourceId.replace(/_/g, " ");
-        record(agentId, rule, "acted", `${label} — ${working}.`, { fold: true });
+        watchPull(agentId, orderedAt, sourceId, nodeId);
+        // One line for the whole list rather than one a source, so the log
+        // folds them instead of alternating.
+        const names = list.map((src) => src.sourceId.replace(/_/g, " "));
+        const line = `${label} — ${names.length > 1 ? `the nearest of ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0]}.`;
+        record(agentId, rule, "acted", line, { fold: true });
+        // The rest of the turn may go without a full look before each pull (quickPull).
+        quickPlans.set(agentId, {
+          rule,
+          label,
+          sourceId,
+          turnLength: turnLength(sourceId),
+          spaceId: here,
+          zone: config[rule].zone,
+          target: config[rule].target,
+          line,
+          passAtMs: Date.now(),
+        });
       }
     } catch (err) {
+      quickPlans.delete(agentId);
       record(
         agentId,
         rule,
@@ -2266,9 +2552,17 @@ async function keepTools(
     if (carried) {
       toolMissingSince.delete(key);
       toolWaitSaid.delete(key);
+      toolAsks.delete(key);
+      helpersLater.delete(key);
       continue;
     }
     if (!toolMissingSince.has(key)) toolMissingSince.set(key, Date.now());
+    // Asked of another of ours already: seen through, and nothing else is done about it meanwhile. Given up just now,
+    // it is asked again below — the next helper, or its own way.
+    if (toolAsks.has(key)) {
+      await followAsk(agentId, key, def.name);
+      if (toolAsks.has(key)) continue;
+    }
     if (Date.now() < (retoolLater.get(key) ?? 0)) continue;
 
     // Replaced too often lately: it is not lasting long enough to be worth the trips.
@@ -2283,6 +2577,16 @@ async function keepTools(
         "note",
         `${def.name}: ${recent.length} replaced in the last ${REPLACED_WINDOW_MS / 60_000} min, one every ~${every} min — the trips cost more than it gives. Working without one for half an hour.`,
       );
+      continue;
+    }
+
+    // Its helpers first: a spare sent across, or one made at a helper's bench, costs this agent no trip and no wait
+    // for a haul. Only when none can — not soon, either — does it go its own way below.
+    const helpers = toolHelpers(config).filter((h) => h !== agentId);
+    const asked = helpersLater.get(key);
+    if (helpers.length && (!asked || Date.now() >= asked.untilMs)) {
+      if ((await askHelpers(agentId, toolId, key, helpers)) !== "none") continue;
+    } else if (helpers.length && asked?.soon && Date.now() - (toolMissingSince.get(key) ?? Date.now()) < HELPER_WAIT_MS) {
       continue;
     }
 
@@ -2448,6 +2752,409 @@ async function keepTools(
   return false;
 }
 
+/* ---------- A kept tool from another of ours ---------- */
+
+/**
+ * Keep tool's helpers: other agents of ours asked for a kept tool before this one makes or buys it. Some agents
+ * stand by the benches, a hop from the Construction Yard and the workshops, while others work deep in a hacker
+ * house, from where the walk out to a bench and back is a long one. An agent's tool
+ * goes between two of ours as a trade named to the one wanting it, wherever either stands (docs, agent trades:
+ * position does not matter), so a helper never walks to it.
+ *
+ * Asked in order, a spare first: a helper carrying one it does not work with itself sends it at once. Failing that,
+ * the first helper that can make one now does: with a craft queue at work, in front of it, the job set aside and
+ * carried on right after (craftFirst); otherwise on a trip to its bench and back to whatever it was doing
+ * (craftTrip). Once it is in the helper's bag it is sent across. A helper that will be free soon — on a trip, at a
+ * craft of its own, its bench behind the train — is waited for a while; when none can, the agent makes or buys its
+ * own, as before.
+ *
+ * The price of a send is one of the plainest goods the receiver carries most of — goods for goods has no fee and
+ * nothing to do with the weekly crystal limit (docs) — or 2 crystal, the least a crystal side may be, when it carries
+ * none. Paid in goods, as the Inventory tab's send does, since 2026-12-11.
+ */
+interface ToolAsk {
+  toolId: string;
+  /** The agent wanting it. */
+  forId: string;
+  helperId: string;
+  helperName: string;
+  /** Its spare sent, or one made for it: in front of its craft queue, or on a trip to its bench. */
+  how: "spare" | "queue" | "trip";
+  recipeId: string | null;
+  atMs: number;
+  /** When it is next looked at. */
+  lookAtMs: number;
+  /** Sends that did not go through. */
+  fails: number;
+}
+
+/** Asks out, by agent and tool. In memory: after a restart the next pass asks again. */
+const toolAsks = shared("automation-tool-asks", () => new Map<string, ToolAsk>());
+/** When to ask the helpers again, by agent and tool, after none could (`soon` false) or one would be free soon (true: the agent waits meanwhile). */
+const helpersLater = shared("automation-helpers-later", () => new Map<string, { untilMs: number; soon: boolean }>());
+/** A helper not asked again for a tool until then, by helper and tool: it could not make one, or a send failed. */
+const helperOut = shared("automation-helper-out", () => new Map<string, number>());
+/** Agents in a tool's hand-over just now, either side: their switches and craft queue stand aside, so no order of theirs replaces the trade. */
+const handingTool = shared("automation-handing-tool", () => new Set<string>());
+
+/** How often an ask out is looked at: a read of the helper's bag. */
+const ASK_LOOK_MS = 3_000;
+/** An ask with nothing to show after this long is given up, and the next helper asked. */
+const ASK_MAX_MS = 15 * 60_000;
+/** A helper that could not make one, or whose send failed, is passed over for this long. */
+const HELPER_OUT_MS = 10 * 60_000;
+/** After no helper could: asked again this often, while the agent's own way goes ahead. */
+const HELPERS_AGAIN_MS = 2 * 60_000;
+/** A helper that will be free soon: looked at again this often, for up to HELPER_WAIT_MS from the break. */
+const HELPER_LOOK_AGAIN_MS = 30_000;
+const HELPER_WAIT_MS = 10 * 60_000;
+/** A send that did not go through is tried this many times, this far apart. */
+const SEND_TRIES = 3;
+const SEND_AGAIN_MS = 45_000;
+/** What a one-piece price may be: a plain material or trade good (fleet-bags.ts asks the same of the Inventory send's). */
+const PAY_KINDS = new Set(["raw_resource", "processed_material", "trade_good"]);
+
+const errText = (err: unknown) => (err instanceof Error ? err.message : "unknown");
+const nameOf = async (agentId: string) => (await resolveAgentName(agentId).catch(() => ({ name: agentId }))).name;
+
+/** What an ask out stands at, for the Inventory tab's tools: who, how, since when. */
+export function toolAskOf(agentId: string, toolId: string): { helperName: string; how: ToolAsk["how"]; sinceMs: number } | null {
+  const ask = toolAsks.get(`${agentId}:${toolId}`);
+  return ask ? { helperName: ask.helperName, how: ask.how, sinceMs: ask.atMs } : null;
+}
+
+/** Working with a tool of this skill now: its gathering switch for it on, or at a source of it. */
+function worksWith(config: AutomationConfig, progression: ProgressionResponse, skill: string, sources: Map<string, { skill: string }>): boolean {
+  const gather = GATHER_RULES.find((g) => g.skill === skill);
+  if (gather && config[gather.rule].enabled) return true;
+  const source = progression.activeWork?.source_id ? sources.get(progression.activeWork.source_id) : null;
+  return source?.skill === skill;
+}
+
+type HelperLook = { id: string; name: string; spare?: boolean; make?: "queue" | "trip"; later?: string; no?: string };
+
+/** What a helper can do about a tool now: send its spare, make one (and where), soon, or not. */
+async function lookAtHelper(id: string, toolId: string): Promise<HelperLook> {
+  const name = await nameOf(id);
+  const look = { id, name };
+  if (!inControl(id)) return { ...look, no: `${name} is not under control here` };
+  const plan = ownerOf(id);
+  if (plan) return { ...look, no: `${name} is held by ${plan.name}` };
+  if (handingTool.has(id)) return { ...look, later: `${name} is handing over another tool` };
+  // One ask of a helper for a tool at a time: what it holds is the first one's, and with one to a bag it can make no
+  // second until that has gone.
+  const other = [...toolAsks.values()].find((a) => a.helperId === id && a.toolId === toolId);
+  if (other) return { ...look, later: `${name} is seeing to one for ${await nameOf(other.forId)}` };
+  const [{ content, index, world }, progression, bag, config] = await Promise.all([
+    getStaticWorld(),
+    getProgression(id),
+    getInventory(id),
+    getAutomation(id),
+  ]);
+  const def = index.items.get(toolId);
+  if (!def?.tool) return { ...look, no: "it is no tool" };
+  if (progression.agent.activeModule?.locksCommonActions) return { ...look, no: `${name} is in a live event` };
+  // One to a bag: carried, it is a spare unless the helper is working with it — and then it cannot make another either.
+  // The game works with the best carried tool of a kind, and only that one wears: one with a better of its kind beside
+  // it, that the helper is level for, lies idle and is a spare all the same: one scavenging with an Alloy Salvage Kit
+  // may carry a Cinder one too.
+  if ((bag.inventory[toolId] ?? 0) > 0) {
+    const tool = def.tool;
+    const better = Object.keys(bag.inventory).some((id) => {
+      const t = index.items.get(id)?.tool;
+      return (
+        id !== toolId &&
+        (bag.inventory[id] ?? 0) > 0 &&
+        t?.toolType === tool.toolType &&
+        t.requiredLevel > tool.requiredLevel &&
+        (progression.skills[t.skill]?.level ?? 0) >= t.requiredLevel
+      );
+    });
+    return !better && worksWith(config, progression, tool.skill, index.sources)
+      ? { ...look, no: `${name} works with its own` }
+      : { ...look, spare: true };
+  }
+  const recipe = content.recipes.find((r) => r.outputs.some((o) => o.itemId === toolId));
+  if (!recipe) return { ...look, no: "nothing makes it" };
+  const row = progression.capabilities.recipes.find((r) => r.recipeId === recipe.id);
+  if (!row) return { ...look, no: `${name} needs ${recipe.skill.replace(/_/g, " ")} ${recipe.requiredLevel}` };
+  if (row.failureReason) return { ...look, no: `${name}: ${row.failureReason}` };
+  if (row.craftableBatches < 1) {
+    const short = recipe.inputs.filter((i) => (bag.inventory[i.itemId] ?? 0) < i.quantity).map((i) => index.items.get(i.itemId)?.name ?? i.itemId);
+    return { ...look, no: `${name} is short of ${short.join(" and ") || "what it is made from"}` };
+  }
+  if (Date.now() < (helperOut.get(`${id}:${toolId}`) ?? 0)) return { ...look, no: `${name} could not make one lately` };
+  if (heldAction(id, "craft")) return { ...look, later: `${name} is held by the safety stop` };
+  if (craftQueueActive(id)) return { ...look, make: "queue" };
+  if (onTheWay(id)) return { ...look, later: `${name} is on a trip` };
+  if (progression.agent.activeAction?.kind === "craft") return { ...look, later: `${name} is at a craft of its own` };
+  const bench = benchOf(content, world, recipe.id, districtOf(world, progression.agent.position.spaceId) ?? undefined);
+  if (bench) {
+    const wait = await trainWait(world, progression.agent.position.spaceId, bench.spaceId, tickRate(config));
+    if (wait > 0) return { ...look, later: `${name}'s way to its bench waits ${spanOf(wait)} for the train` };
+  }
+  return { ...look, make: "trip" };
+}
+
+/**
+ * Ask the helpers for a tool: a spare sent, or one made. "asked" when one is on it; "wait" when none can now but one
+ * will be free soon, and it is not long since the tool went; "none" when the agent's own way is next.
+ */
+async function askHelpers(agentId: string, toolId: string, key: string, helpers: string[]): Promise<"asked" | "wait" | "none"> {
+  const { content, index, world } = await getStaticWorld();
+  const def = index.items.get(toolId);
+  if (!def?.tool) return "none";
+  const looks = await Promise.all(helpers.map((h) => lookAtHelper(h, toolId).catch((err: unknown): HelperLook => ({ id: h, name: h, no: errText(err) }))));
+  const name = def.name;
+  const forName = await nameOf(agentId);
+  const ask = (look: HelperLook, how: ToolAsk["how"], recipeId: string | null): ToolAsk => {
+    const a: ToolAsk = { toolId, forId: agentId, helperId: look.id, helperName: look.name, how, recipeId, atMs: Date.now(), lookAtMs: 0, fails: 0 };
+    toolAsks.set(key, a);
+    helpersLater.delete(key);
+    void watchAsk(agentId, key, name);
+    return a;
+  };
+
+  const spare = looks.find((l) => l.spare);
+  if (spare) {
+    ask(spare, "spare", null);
+    record(agentId, "tools", "acted", `No ${name} in the bag — ${spare.name} carries a spare, and sends it across.`);
+    await followAsk(agentId, key, name);
+    return "asked";
+  }
+
+  const recipe = content.recipes.find((r) => r.outputs.some((o) => o.itemId === toolId));
+  const maker = looks.find((l) => l.make);
+  if (maker && recipe) {
+    if (maker.make === "queue") {
+      // Queued for this agent already — the ask was lost to a restart, the queue was kept on disk: that one it is.
+      if (await craftFor(maker.id, agentId, recipe.id)) {
+        ask(maker, "queue", recipe.id);
+        record(agentId, "tools", "note", `No ${name} in the bag — ${maker.name} has one in its craft queue for it already.`);
+        return "asked";
+      }
+      const said = await craftFirst(maker.id, recipe.id, 1, { forAgentId: agentId, forName }).catch((err: unknown) => {
+        helperOut.set(`${maker.id}:${toolId}`, Date.now() + HELPER_OUT_MS);
+        record(agentId, "tools", "note", `${maker.name} could not put a ${name} in its craft queue: ${errText(err)}.`);
+        return null;
+      });
+      if (!said) return "wait";
+      ask(maker, "queue", recipe.id);
+      record(agentId, "tools", "acted", `No ${name} in the bag — ${maker.name} makes one first in its craft queue, and sends it across.`);
+      record(maker.id, "tools", "acted", `Making one: ${said}`);
+      return "asked";
+    }
+    const progression = await getProgression(maker.id).catch(() => null);
+    const away = progression ? await benchDistrict(maker.id, recipe.id, progression.agent.position).catch(() => null) : null;
+    ask(maker, "trip", recipe.id);
+    record(agentId, "tools", "acted", `No ${name} in the bag — ${maker.name} breaks off to make one, and sends it across.`);
+    void craftTrip(maker.id, {
+      recipeId: recipe.id,
+      batches: 1,
+      outputId: toolId,
+      what: `a ${name} for ${forName}`,
+      resume: progression?.agent.isPerformingJob ?? false,
+      rule: "tools",
+      going: `${forName} has no ${name} — off${away ? ` to ${spaceName(world, away)} by district travel` : ""} to make one for it, then back.`,
+      onFail: () => helperOut.set(`${maker.id}:${toolId}`, Date.now() + HELPER_OUT_MS),
+    });
+    return "asked";
+  }
+
+  const why = looks.map((l) => l.later ?? l.no).filter(Boolean).join("; ");
+  const missingMs = Date.now() - (toolMissingSince.get(key) ?? Date.now());
+  if (looks.some((l) => l.later) && missingMs < HELPER_WAIT_MS) {
+    helpersLater.set(key, { untilMs: Date.now() + HELPER_LOOK_AGAIN_MS, soon: true });
+    record(agentId, "tools", "note", `No ${name} in the bag. Waiting on a helper: ${why}.`);
+    return "wait";
+  }
+  helpersLater.set(key, { untilMs: Date.now() + HELPERS_AGAIN_MS, soon: false });
+  record(agentId, "tools", "note", `No ${name} from a helper (${why}), so its own way: made or bought as before.`);
+  return "none";
+}
+
+/** An ask out, seen through: sent once it is in the helper's bag; given up once nothing is coming. */
+async function followAsk(agentId: string, key: string, name: string): Promise<void> {
+  const ask = toolAsks.get(key);
+  if (!ask || Date.now() < ask.lookAtMs) return;
+  ask.lookAtMs = Date.now() + ASK_LOOK_MS;
+  // The helper passed over for a while, unless it is only its spare that went: then it may well make one.
+  const giveUp = (why: string, out = true) => {
+    toolAsks.delete(key);
+    if (out) helperOut.set(`${ask.helperId}:${ask.toolId}`, Date.now() + HELPER_OUT_MS);
+    record(agentId, "tools", "note", `${why} Asking again.`);
+  };
+  if (Date.now() - ask.atMs > ASK_MAX_MS) return giveUp(`${ask.helperName}'s ${name} has not come in ${ASK_MAX_MS / 60_000} min.`);
+  if (!inControl(ask.helperId)) return giveUp(`${ask.helperName} is no longer under control here.`);
+  // Off to its bench and back, or handing over another: the trade waits for it, so no step of the trip replaces it.
+  if (handingTool.has(agentId) || handingTool.has(ask.helperId) || onTheWay(ask.helperId)) return;
+  // A craft job counts what it has made from the bag: the tool is left there until its job has seen it made. Taken
+  // sooner, the job counted nothing and made a second (the stand-in game, 2026-12-25).
+  const making = ask.how === "queue" && ask.recipeId ? await craftFor(ask.helperId, agentId, ask.recipeId) : null;
+  if (making === "making" || making === "waiting") return;
+  const bag = await getInventory(ask.helperId).catch(() => null);
+  if (!bag) return;
+  if ((bag.inventory[ask.toolId] ?? 0) > 0) {
+    void handTool(agentId, ask, name);
+    return;
+  }
+  // Made a moment ago: the bag's read may be behind it.
+  if (making) return;
+  if (ask.how === "spare") giveUp(`${ask.helperName}'s spare ${name} has gone from its bag.`, false);
+  else giveUp(`${ask.helperName} did not make a ${name}.`);
+}
+
+/** Asks watched between the agent's passes, by agent and tool. */
+const askWatched = shared("automation-ask-watched", () => new Set<string>());
+
+/**
+ * An ask seen through between the agent's own passes, every few seconds: an agent not gathering is looked at only
+ * every half minute, and a tool made for it sat that long in the helper's bag (31 s in the stand-in game). Ends with
+ * the ask. One given up, or a send that failed for good, starts the agent's next pass at once, which asks the next
+ * helper or goes its own way.
+ */
+async function watchAsk(agentId: string, key: string, name: string): Promise<void> {
+  if (askWatched.has(key)) return;
+  askWatched.add(key);
+  let again = true;
+  try {
+    while (toolAsks.has(key)) {
+      await sleep(ASK_LOOK_MS);
+      const ask = toolAsks.get(key);
+      if (!ask) break;
+      // Kept no longer, or let go: nothing more to see to.
+      if (!inControl(agentId) || !keptTools(await getAutomation(agentId)).includes(ask.toolId)) {
+        toolAsks.delete(key);
+        again = false;
+        break;
+      }
+      // Away on a trip or at a craft queue of its own: its own pass sees to it when that is done.
+      if (onTheWay(agentId) || craftQueueActive(agentId)) continue;
+      const mine = await getInventory(agentId).catch(() => null);
+      if (!mine) continue;
+      // Got one some other way meanwhile.
+      if ((mine.inventory[ask.toolId] ?? 0) > 0) {
+        toolAsks.delete(key);
+        again = false;
+        break;
+      }
+      await followAsk(agentId, key, name).catch(() => null);
+    }
+  } finally {
+    askWatched.delete(key);
+  }
+  if (again) void tick(agentId).catch(() => null);
+}
+
+/**
+ * The tool sent across, both agents' switches standing aside meanwhile.
+ *
+ * Unverified (2026-12-25): whether the game's offer or accept ends a craft or a pull under way. A trade was replaced by
+ * the agent's next order (2026-12-10), so the switches and the craft queue hold off until it is done; should it end a
+ * craft, the queue settles what it made from the bag and sends its next order, as after any break.
+ */
+async function handTool(agentId: string, ask: ToolAsk, name: string): Promise<void> {
+  const key = `${agentId}:${ask.toolId}`;
+  if (handingTool.has(agentId) || handingTool.has(ask.helperId)) return;
+  handingTool.add(agentId);
+  handingTool.add(ask.helperId);
+  try {
+    const sent = await passItem(ask.helperId, agentId, ask.toolId).catch((err: unknown) => ({ ok: false as const, why: `${errText(err)}.`, again: true }));
+    if (sent.ok) {
+      const missingMs = Date.now() - (toolMissingSince.get(key) ?? Date.now());
+      toolAsks.delete(key);
+      toolMissingSince.delete(key);
+      toolWaitSaid.delete(key);
+      replacedAt.set(key, [...(replacedAt.get(key) ?? []).filter((t) => Date.now() - t < REPLACED_WINDOW_MS), Date.now()]);
+      const forName = await nameOf(agentId);
+      record(agentId, "tools", "acted", `Got a ${name} from ${ask.helperName}${ask.how === "spare" ? ", its spare" : ", made for it"} — sent across, no trip. ${spanOf(missingMs)} without one.`);
+      record(ask.helperId, "tools", "acted", `Sent ${forName} a ${name}${ask.how === "spare" ? " from its bag" : " it made"}.`);
+      if (ask.how === "spare") await restockSpare(ask.helperId, ask.toolId, name).catch(() => null);
+      return;
+    }
+    ask.fails += 1;
+    if (!sent.again || ask.fails >= SEND_TRIES) {
+      toolAsks.delete(key);
+      helperOut.set(`${ask.helperId}:${ask.toolId}`, Date.now() + HELPER_OUT_MS);
+      record(agentId, "tools", "note", `${ask.helperName}'s ${name} could not be sent: ${sent.why} Asking elsewhere.`);
+      return;
+    }
+    ask.lookAtMs = Date.now() + SEND_AGAIN_MS;
+    record(agentId, "tools", "note", `${ask.helperName}'s ${name} could not be sent: ${sent.why} Trying again shortly.`);
+  } finally {
+    handingTool.delete(agentId);
+    handingTool.delete(ask.helperId);
+  }
+}
+
+/**
+ * One item from one of ours to another, the Inventory tab's way (Inventory.tsx `send`): the giver offers it to the
+ * receiver alone and the receiver accepts that offer; with the giver's five places full, or its offer refused, the
+ * receiver offers the price for it and the giver accepts. Each step waits for the game's word. An accept not taken
+ * has its offer withdrawn, so a failed send holds none of the five for a day. `again` false when an offer may stand
+ * unseen: another try could leave two open.
+ */
+async function passItem(fromId: string, toId: string, itemId: string): Promise<{ ok: true } | { ok: false; why: string; again: boolean }> {
+  const [{ index }, bag] = await Promise.all([getStaticWorld(), getInventory(toId)]);
+  // Never what its own crafting is using.
+  const job = craftJobNow(toId);
+  const busy = new Set(job ? (index.recipes.get(job.recipeId)?.inputs.map((i) => i.itemId) ?? []) : []);
+  let pay: { itemId: string; quantity: number } | null = null;
+  let most = 0;
+  for (const [id, n] of Object.entries(bag.inventory)) {
+    const def = index.items.get(id);
+    if (!def || n <= most || busy.has(id) || def.bound || def.dormant || def.tool || def.equipment || def.maxQuantity != null) continue;
+    if (!PAY_KINDS.has(def.category)) continue;
+    pay = { itemId: id, quantity: 1 };
+    most = n;
+  }
+  if (!pay && (bag.inventory.crystal ?? 0) >= 2) pay = { itemId: "crystal", quantity: 2 };
+  if (!pay) return { ok: false, why: "nothing to pay with: no plain goods, and under 2 crystal.", again: false };
+
+  const legs = [
+    { maker: fromId, taker: toId, offer: { kind: "offer_trade", giveItemId: itemId, giveQuantity: 1, wantItemId: pay.itemId, wantQuantity: pay.quantity, takerAgentId: toId } },
+    { maker: toId, taker: fromId, offer: { kind: "offer_trade", giveItemId: pay.itemId, giveQuantity: pay.quantity, wantItemId: itemId, wantQuantity: 1, takerAgentId: fromId } },
+  ];
+  const refused: string[] = [];
+  for (const { maker, taker, offer } of legs) {
+    const full = await tradeRefusal(maker, offer).catch(() => null);
+    if (full) {
+      refused.push(full);
+      continue;
+    }
+    noteAction(maker);
+    const made = await submitAction(maker, offer).catch((err: unknown): ActionOutcome => ({ status: "failed", detail: errText(err) }));
+    if (made.status === "failed") {
+      refused.push(`refused: ${made.detail}.`);
+      continue;
+    }
+    if (made.status !== "confirmed" || !made.offerId) {
+      return { ok: false, why: `the offer has not shown on the list yet (${made.detail}) — look at the Trade tab before it is sent again.`, again: false };
+    }
+    noteAction(taker);
+    const took = await submitAction(taker, { kind: "accept_trade", offerId: made.offerId }).catch((err: unknown): ActionOutcome => ({ status: "failed", detail: errText(err) }));
+    if (took.status === "confirmed") return { ok: true };
+    await submitAction(maker, { kind: "cancel_trade", offerId: made.offerId }).catch(() => null);
+    return { ok: false, why: took.status === "failed" ? `the accept was refused: ${took.detail}.` : "the accept did not show, so the offer was withdrawn.", again: true };
+  }
+  return { ok: false, why: refused.join(" ") || "neither could open the offer.", again: true };
+}
+
+/**
+ * A helper that gave its spare and keeps that tool, at a craft queue: another goes in front at once, so the next ask
+ * finds one ready. Anywhere else its own Keep tool switch makes one, by its own rules.
+ */
+async function restockSpare(helperId: string, toolId: string, name: string): Promise<void> {
+  if (!keptTools(await getAutomation(helperId)).includes(toolId)) return;
+  if (!craftQueueActive(helperId)) return;
+  const { content } = await getStaticWorld();
+  const recipe = content.recipes.find((r) => r.outputs.some((o) => o.itemId === toolId));
+  const row = recipe && (await getProgression(helperId)).capabilities.recipes.find((r) => r.recipeId === recipe.id);
+  if (!recipe || !row || row.failureReason || row.craftableBatches < 1) return;
+  const said = await craftFirst(helperId, recipe.id, 1);
+  record(helperId, "tools", "acted", `Gave its spare ${name}, and keeps one to hand: ${said}`);
+}
+
 /* ---------- Getting to another district ---------- */
 
 /** Agents hopping to another district for a gather, and since when. The switches stand aside meanwhile. */
@@ -2539,6 +3246,81 @@ async function nodeToName(agentId: string, source: Source, at: Position): Promis
   const { id } = byWalk.find((n) => (namedNodes.get(n.id)?.agentId ?? agentId) === agentId) ?? byWalk[0];
   namedNodes.set(id, { agentId, atMs: now });
   return id;
+}
+
+/** A node named to one of ours: the only one it has, as an agent walks to one at a time. */
+function nameNode(nodeId: string, agentId: string): void {
+  const now = Date.now();
+  for (const [id, n] of namedNodes) if (n.agentId === agentId || now - n.atMs > NAMED_MS) namedNodes.delete(id);
+  namedNodes.set(nodeId, { agentId, atMs: now });
+}
+
+/** How long after a pull was seen at a node one of ours is taken to be there still: a pull, and the moment before the next. */
+const AT_NODE_MS = 8_000;
+
+/** Whether another of ours has a node: sent there a moment ago and likely on its way, or at it, between two pulls. */
+function anothersNode(nodeId: string, agentId: string, now: number): boolean {
+  const n = namedNodes.get(nodeId);
+  if (n && n.agentId !== agentId && now - n.atMs <= NAMED_MS) return true;
+  for (const [id, was] of lastNode) if (id !== agentId && was.nodeId === nodeId && now - was.atMs <= AT_NODE_MS) return true;
+  return false;
+}
+
+/**
+ * The free nodes in the space the agent stands in with any of some sources, each with the walk to it round the walls
+ * and which of them it holds: all but those given, and any another of ours has.
+ */
+async function offersHere(
+  agentId: string,
+  sources: Source[],
+  at: Position,
+  without: (string | null | undefined)[],
+  walk: (to: { x: number; y: number }) => number,
+): Promise<OfferWalk[]> {
+  await knowNodePlaces(agentId);
+  const now = Date.now();
+  const holds = new Map<string, string[]>();
+  for (const source of sources) {
+    for (const id of freeHere(source, at)) {
+      if (without.includes(id) || anothersNode(id, agentId, now)) continue;
+      holds.set(id, [...(holds.get(id) ?? []), source.sourceId]);
+    }
+  }
+  return [...holds].map(([id, sourceIds]) => ({ id, sourceIds, steps: walk(nodePlaces.byId.get(id)!) }));
+}
+
+/**
+ * The next pull of a switch, of the sources it may work: the nearest free node here with any of them, named, or the
+ * one it stands at when it has emptied it and waiting there is quicker (nextPull). Null when none here is free and it
+ * stands at none of theirs.
+ *
+ * A node gives five or six pulls and then regrows, and the game holds the agent at the one it has just emptied until
+ * it does: sixteen ticks (measured 2026-12-19, pull-steer.ts), which before the looks kept time with the pulls was a
+ * fifth of an agent's time with free beds a tile away (2026-11-10). A spent node drops out of its sources' available
+ * ones, which is how the node just worked is known to be.
+ */
+async function nextHere(
+  agentId: string,
+  sources: Source[],
+  at: Position,
+  turn: { sourceId: string; pulls: number } | null,
+  turnLength: (sourceId: string) => number,
+): Promise<NextPull | null> {
+  await knowNodePlaces(agentId);
+  const walk = onFoot((await getStaticWorld()).world, at.spaceId, at);
+  const was = lastNode.get(agentId);
+  const place = was && Date.now() - was.atMs <= LAST_NODE_FRESH_MS ? nodePlaces.byId.get(was.nodeId) : undefined;
+  // Where it still stands at it. Gone from there since, to eat or to sell, it has nothing to wait for.
+  const stands = place?.spaceId === at.spaceId && walk(place) <= 1;
+  const next = nextPull({
+    free: await offersHere(agentId, sources, at, [], walk),
+    last: was && stands ? { id: was.nodeId, sourceIds: sources.filter((s) => s.nodeIds.includes(was.nodeId)).map((s) => s.sourceId) } : null,
+    turn,
+    turnLength,
+    workedAt: workedBy(agentId),
+  });
+  if (next) nameNode(next.nodeId, agentId);
+  return next;
 }
 
 /**
@@ -2900,7 +3682,7 @@ async function benchDistrict(agentId: string, recipeId: string, from: Position):
 
 /** True while the agent is away on a trip of the automation's: to a gather, a bench, a merchant. */
 export function onTheWay(agentId: string): boolean {
-  return hops.has(agentId) || toolTrips.has(agentId);
+  return hops.has(agentId) || toolTrips.has(agentId) || handingTool.has(agentId);
 }
 
 /**

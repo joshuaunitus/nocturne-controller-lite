@@ -459,9 +459,8 @@ export function Control({
                 />
               )}
               {occupations.map((o) => {
-                // Which sources the switch works — one, several taking turns,
-                // or any. Sources share their nodes, so this — not the node —
-                // is what decides what a pull yields.
+                // Which sources the switch may work — one, several, or any. Sources share their nodes,
+                // so this — not the node — is what decides what a pull yields.
                 const targets = (automation?.[o.rule]?.target ?? "").split(",").map((t) => t.trim()).filter(Boolean);
                 const picked = o.choices.filter((c) => targets.includes(c.sourceId));
                 const chosen = picked.find((c) => c.blockedReason === null) ?? picked[0];
@@ -1145,8 +1144,8 @@ function JobRow({
   /** Someone else's agent, watched: the row says what it is doing, and has no switch to press. */
   readOnly?: boolean;
   /**
-   * Sources to work, any number of them, in place of the note — a gather
-   * switch with several takes turns between them.
+   * Sources to work, any number of them, in place of a single choice — an
+   * allow list: a gather switch goes to the nearest free node with any of them.
    */
   picks?: {
     selected: string[];
@@ -1258,9 +1257,9 @@ function JobRow({
         </div>
         <p className="mt-1.5 text-[13px] leading-snug text-ink-soft">
           {picked.length > 1
-            ? "Takes turns between these: a node's worth of pulls on one, then the next, skipping one whose nodes are all taken while another has room."
+            ? "Goes to the nearest free node that has any of these, and skips nodes with none of them. At a node with several, it takes the one it has gone longest without."
             : picked.length === 1
-              ? "Works only this one. Pick more to take turns between them."
+              ? "Works only this one, at the nearest free node. Pick more to allow them too."
               : anyLabel
                 ? "Its profession's job: the game picks the source each cycle. Pick one or more to hold to them instead."
                 : "Works whichever has the most room. Pick one or more to choose."}

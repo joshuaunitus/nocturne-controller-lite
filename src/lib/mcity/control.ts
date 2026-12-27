@@ -1243,8 +1243,8 @@ interface Expectation {
   timeoutMs: number;
   changed: (before: Probe, after: Probe) => boolean;
   describe: (before: Probe, after: Probe) => string;
-  /** More to hand back with a confirmed outcome: a new offer's id. */
-  extra?: (before: Probe, after: Probe) => Pick<ActionOutcome, "offerId">;
+  /** More to hand back with a confirmed outcome: a new offer's id, what a trade moved. */
+  extra?: (before: Probe, after: Probe) => Pick<ActionOutcome, "offerId" | "moves">;
   /** What the action was about, for its line in the record: "Ben's offer". */
   about?: string;
   /** An accept: the offer as it stood, for both bags' item logs once it is confirmed (noteTradeDone). */
@@ -1269,6 +1269,9 @@ function movesWords(moves: [string, number][]): string {
     .map(([id, d]) => `${nameOf(id)} ${d > 0 ? "+" : "−"}${Math.abs(d)}`)
     .join(", ");
 }
+
+/** The same moves by id, for the ledger line (TransactionEvent.moves): none for a zero. */
+const nonZero = (moves: [string, number][]): [string, number][] => moves.filter(([, d]) => d !== 0);
 
 /**
  * The city's merchants, read once a minute at most (a failed read keeps the last list): a merchant trade's line
@@ -1385,6 +1388,7 @@ async function expectationFor(action: Record<string, unknown>, agentId?: string)
         // Only what the trade moved, by the offer's terms. The bag's change holds whatever else ran beside it: a craft
         // put its inputs and its wafer in the line for another agent's packets (2026-12-11).
         describe: () => movesWords([[offer.give, offer.takerGets], [offer.want, -offer.wantQ]]),
+        extra: () => ({ moves: nonZero([[offer.give, offer.takerGets], [offer.want, -offer.wantQ]]) }),
         about: `${maker}'s offer`,
         trade: { offer, makerName: maker },
       };
@@ -1425,6 +1429,7 @@ async function expectationFor(action: Record<string, unknown>, agentId?: string)
         // The rest of the bag moves with whatever runs beside it: hacking put Encrypted Packets in a sale's
         // line, and the meme coins it dug up meanwhile made 110 sold read as 108 (2026-12-11).
         describe: (a, b) => movesWords([[gets, Math.max(0, -fell(a, b, gets))], [itemId, -quantity]]),
+        extra: (a, b) => ({ moves: nonZero([[gets, Math.max(0, -fell(a, b, gets))], [itemId, -quantity]]) }),
       };
     }
     case "craft": {
@@ -1532,6 +1537,8 @@ export interface ActionOutcome {
   detail: string;
   /** A confirmed offer_trade: the new offer's id, read off the agent's list — for the taker to accept it by. */
   offerId?: string;
+  /** A confirmed trade or accept: what it moved in the bag by item id, plus in and minus out, as its words say it. */
+  moves?: [string, number][];
 }
 
 /* ---------- What became of an action, from the agent's events ----------
@@ -1692,7 +1699,15 @@ async function noteSendGoing(agentId: string, action: Record<string, unknown>): 
   const id = String(action.recipientAgentId);
   const { name: to } = await resolveAgentName(id).catch(() => ({ name: id }));
   const quantity = Math.round(Number(action.quantity ?? 0));
-  return { atMs: noteSending(agentId, { kind: "crystal_transfer", detail: `To ${to} — ${quantity.toLocaleString()} crystal going, not confirmed yet` }), to };
+  return {
+    atMs: noteSending(agentId, {
+      kind: "crystal_transfer",
+      detail: `To ${to} — ${quantity.toLocaleString()} crystal going, not confirmed yet`,
+      withId: id,
+      moves: [["crystal", -quantity]],
+    }),
+    to,
+  };
 }
 
 async function submitNow(agentId: string, action: Record<string, unknown>, confirm: boolean): Promise<ActionOutcome> {
@@ -1749,7 +1764,7 @@ async function submitNow(agentId: string, action: Record<string, unknown>, confi
       }
     }
     tradeSettled(action, outcome);
-    await noteIfTransaction(agentId, action, outcome, expectation?.about, line);
+    await noteIfTransaction(agentId, action, outcome, expectation, line);
     await noteTradeDone(agentId, outcome, expectation);
     return outcome;
   } finally {
@@ -1795,7 +1810,7 @@ export async function submitOnce(agentId: string, action: Record<string, unknown
       await postJson("/api/actions", token, { ...action, agentId }, ACTION_TIMEOUT_MS);
       const outcome = await confirmOutcome(agentId, action, expectation, before, mark);
       tradeSettled(action, outcome);
-      await noteIfTransaction(agentId, action, outcome, expectation?.about);
+      await noteIfTransaction(agentId, action, outcome, expectation);
       await noteTradeDone(agentId, outcome, expectation);
       return outcome;
     } finally {
@@ -1940,8 +1955,14 @@ async function tradeWords(o: { give: string; giveQ: number; want: string; wantQ:
  * Agent trades in the record: an offer opened or withdrawn, and an offer accepted, with what moved. Only the side
  * that pressed: the game tells the maker of an accept in its events, which this server does not read for it.
  */
-async function noteAgentTrade(agentId: string, action: Record<string, unknown>, outcome: ActionOutcome, about?: string): Promise<void> {
+async function noteAgentTrade(
+  agentId: string,
+  action: Record<string, unknown>,
+  outcome: ActionOutcome,
+  expectation?: Pick<Expectation, "about" | "trade"> | null,
+): Promise<void> {
   const kind = String(action.kind);
+  const about = expectation?.about;
   // How each offer ends is followed from the market's feed (offer-watch.ts); any trade press starts it, if the boot did not.
   const watch = await import("./offer-watch");
   watch.startOfferWatch();
@@ -1963,6 +1984,7 @@ async function noteAgentTrade(agentId: string, action: Record<string, unknown>, 
       status: outcome.status,
       detail: `${verb("Offered", "Offering", "Could not offer")} ${words}${to ? `, to ${to}` : ", to anyone"} — ${outcome.detail}`,
       ...(outcome.offerId ? { offerId: outcome.offerId } : {}),
+      ...(typeof action.takerAgentId === "string" ? { withId: action.takerAgentId } : {}),
     });
     return;
   }
@@ -1977,11 +1999,14 @@ async function noteAgentTrade(agentId: string, action: Record<string, unknown>, 
     return;
   }
   const whose = about ?? "an offer";
+  const maker = expectation?.trade?.offer.maker;
   noteTransaction(agentId, {
     kind: "agent_trade",
     status: outcome.status,
     detail: `${verb(`Accepted ${whose}`, `Accepting ${whose}`, `Could not accept ${whose}`)} — ${outcome.detail}`,
     ...(offerId ? { offerId } : {}),
+    ...(maker ? { withId: maker } : {}),
+    ...(outcome.status === "confirmed" && outcome.moves?.length ? { moves: outcome.moves } : {}),
   });
 }
 
@@ -2048,15 +2073,15 @@ async function noteIfTransaction(
   agentId: string,
   action: Record<string, unknown>,
   outcome: ActionOutcome,
-  /** What the action was about, from its expectation: "Ben's offer". */
-  about?: string,
+  /** The action's expectation: what it was about ("Ben's offer"), and an accept's offer as it stood. */
+  expectation?: Pick<Expectation, "about" | "trade"> | null,
   /** A crystal send's line, written as it went (noteSendGoing): settled here rather than written again. */
   line?: SendLine | null,
 ): Promise<void> {
   const kind = String(action.kind ?? "");
   if (!LEDGER_KINDS.has(kind)) return;
   if (kind === "offer_trade" || kind === "accept_trade" || kind === "cancel_trade") {
-    await noteAgentTrade(agentId, action, outcome, about);
+    await noteAgentTrade(agentId, action, outcome, expectation);
     return;
   }
 
@@ -2074,8 +2099,19 @@ async function noteIfTransaction(
     detail = `${titleCase(action.questId)} — ${detail}`;
   }
 
-  if (line) settleSending(agentId, line.atMs, { kind: "crystal_transfer", status: outcome.status, detail });
-  else noteTransaction(agentId, { kind: kind as TransactionKind, status: outcome.status, detail });
+  // Who the crystal went to, and what moved, by id: a send to one of our own agents is kept apart from trades.
+  const sent = Math.round(Number(action.quantity ?? 0));
+  const ids =
+    kind === "crystal_transfer" && typeof action.recipientAgentId === "string"
+      ? {
+          withId: action.recipientAgentId,
+          ...(outcome.status !== "failed" && sent > 0 ? { moves: [["crystal", -sent]] as [string, number][] } : {}),
+        }
+      : kind === "trade" && outcome.status === "confirmed" && outcome.moves?.length
+        ? { moves: outcome.moves }
+        : {};
+  if (line) settleSending(agentId, line.atMs, { kind: "crystal_transfer", status: outcome.status, detail, ...ids });
+  else noteTransaction(agentId, { kind: kind as TransactionKind, status: outcome.status, detail, ...ids });
 
   // The other side of a transfer. Only the sender passes through here, so the
   // agent that received the crystal had no record of it: its log never
@@ -2093,6 +2129,8 @@ async function noteIfTransaction(
       kind: "crystal_transfer",
       status: outcome.status,
       detail: `From ${from} — +${quantity.toLocaleString()} crystal`,
+      withId: agentId,
+      ...(quantity > 0 ? { moves: [["crystal", quantity]] as [string, number][] } : {}),
     });
   }
 }

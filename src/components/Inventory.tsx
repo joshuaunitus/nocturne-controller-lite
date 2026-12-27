@@ -619,7 +619,12 @@ export function Inventory({
           onPick={pick}
         />
         <ToolsCard
+          key={agentId}
           className="order-3 sm:order-2 lg:order-3"
+          agentId={agentId}
+          from={snap.automation?.tools?.from}
+          agents={fleet?.agents ?? []}
+          onSaved={() => void load()}
           tools={tools}
           busy={busy}
           locked={locked}
@@ -769,6 +774,7 @@ export function Inventory({
           {selected ? (
             <ItemDetail
               item={selected}
+              elsewhere={elsewhere.get(selected.id)}
               busy={busy}
               locked={locked}
               note={itemNote}
@@ -787,6 +793,7 @@ export function Inventory({
               id={pickedAway}
               fleet={fleet}
               gear={gear}
+              elsewhere={elsewhere.get(pickedAway)}
               note={itemNote}
               across={(name) => across(pickedAway, name)}
               onTrade={toHall(pickedAway)}
@@ -962,8 +969,24 @@ function ItemLine({ row, picked, onPick }: { row: BagRow; picked: boolean; onPic
   );
 }
 
+/** How much of an item our other agents carry: pieces in all, and how many of them carry some. */
+interface Elsewhere {
+  others: number;
+  holders: number;
+}
+
+/**
+ * The picked item. Everything worth knowing at a glance comes first, together: its name, how many this bag holds and
+ * how many our other agents do, what kind it is, the way to the recipe book and the Trade Hall, its numbers as tiles
+ * (gear's stats and the level that wears it, what a meal or a medicine gives back, a tool's bonuses, what a merchant
+ * pays), and Use or Equip. Then who of ours carries it, with the quick send, and the recipes it goes into.
+ *
+ * Laid out so on 2026-12-26: the key facts together at the top, in fewer words, as tiles. Where more comes from is
+ * no longer a section of its own but the hover of the Crafted / Gathered button.
+ */
 function ItemDetail({
   item,
+  elsewhere,
   busy,
   locked,
   note,
@@ -976,6 +999,8 @@ function ItemDetail({
   onBook,
 }: {
   item: ItemInfo;
+  /** How much our other agents carry; absent until their bags are read. */
+  elsewhere?: Elsewhere;
   busy: string | null;
   /** A live event holds the agent: no use, equip or craft. */
   locked: boolean;
@@ -992,76 +1017,65 @@ function ItemDetail({
   onBook?: BookLink;
 }) {
   const label = "mb-1 font-mono text-[12px] uppercase tracking-[0.12em] text-ink-soft";
+  const facts = factsOf(item);
+  const equip = item.equip;
+  // A level the agent lacks is said by its tile, in red; any other reason the game will not equip it, beside the button.
+  const equipWhy = equip?.blockedReason && equip.level >= equip.requiredLevel ? equip.blockedReason : null;
+  const press = "min-h-8 rounded border border-forest bg-forest/10 px-3 sign text-[13px] text-forest-deep disabled:opacity-40";
   return (
     <Panel title="Item">
-      <div className="flex items-center gap-3">
-        <ItemSprite icon={item.icon} name={item.name} size={56} />
-        <div className="min-w-0">
-          <p className="truncate text-[16px]">{item.name}</p>
-          <BagCount n={item.quantity} />
-          <p className="text-[13px] text-ink-soft">
-            {cap(item.category)}
-            <ToBook link={onBook} />
-            <ToHall onOpen={onTrade} />
-          </p>
-          {item.sellsFor ? (
-            <p className="text-[13px] text-ink-soft">
-              Sells for {+item.sellsFor.perUnit.toFixed(2)} crystal each after the {SALE_FEE_PERCENT}% fee ·{" "}
-              <span className="text-bark">{item.sellsFor.merchant}</span>
-            </p>
-          ) : null}
-        </div>
-      </div>
+      <div className="@container border-b border-rule/50 pb-3">
+        <ItemHead
+          icon={item.icon}
+          name={item.name}
+          here={item.quantity}
+          elsewhere={elsewhere}
+          kinds={[kindOf(item.category, equip?.slot)]}
+          book={onBook}
+          comesFrom={item.comesFrom}
+          onTrade={onTrade}
+        />
 
-      {note ? <p className={`mt-3 text-[13px] ${note.bad ? "text-danger" : "text-ink-soft"}`}>{note.text}</p> : null}
+        {facts.length ? <FactTiles facts={facts} /> : null}
 
-      {across}
-
-      {item.effects.length || item.use || item.equip ? (
-        <div className="mt-3">
-          <p className={label}>Does</p>
-          <ul className="space-y-0.5 text-[14px]">
-            {item.effects.map((e) => (
-              <li key={e}>{e}</li>
-            ))}
-          </ul>
-          {item.use ? (
-            <button
-              type="button"
-              onClick={onUse}
-              disabled={busy !== null || locked || item.use.blockedReason !== null}
-              title={item.use.blockedReason ?? undefined}
-              className="mt-2 min-h-9 rounded border border-forest bg-forest/10 px-3 sign text-[13px] text-forest-deep disabled:opacity-40"
-            >
-              {busy === `use:${item.id}` ? "…" : item.use.blockedReason ?? item.use.label}
-            </button>
-          ) : null}
-          {/* Gear: put it on. Wearing asks its own skill — often Defence or
-              Combat — apart from the skill that crafted it, so the button
-              says which, and how far off, when the game will not allow it. */}
-          {item.equip ? (
-            <div className="mt-2 flex flex-wrap items-center gap-2">
+        {item.use || equip ? (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {item.use ? (
+              <button
+                type="button"
+                onClick={onUse}
+                disabled={busy !== null || locked || item.use.blockedReason !== null}
+                title={item.use.blockedReason ?? undefined}
+                className={press}
+              >
+                {busy === `use:${item.id}` ? "…" : item.use.blockedReason ?? item.use.label}
+              </button>
+            ) : null}
+            {/* Gear: put it on. Wearing asks its own skill — often Defence or Ranged — apart from the skill that
+                crafted it: its tile says which, and in red when the agent is short of it. */}
+            {equip ? (
               <button
                 type="button"
                 onClick={onEquip}
-                disabled={busy !== null || locked || item.equip.blockedReason !== null}
-                title={item.equip.blockedReason ?? `Wear it in the ${cap(item.equip.slot).toLowerCase()} slot`}
-                className="min-h-9 rounded border border-forest bg-forest/10 px-3 sign text-[13px] text-forest-deep disabled:opacity-40"
+                disabled={busy !== null || locked || equip.blockedReason !== null}
+                title={equip.blockedReason ?? `Wear it in the ${cap(equip.slot).toLowerCase()} slot`}
+                className={press}
               >
                 {busy === `equip:${item.id}` ? "…" : "Equip"}
               </button>
-              <span className={`text-[13px] ${item.equip.blockedReason ? "text-danger" : "text-ink-soft"}`}>
-                {item.equip.blockedReason ??
-                  `${cap(item.equip.slot)} slot · ${cap(item.equip.skill)} ${item.equip.requiredLevel}`}
-              </span>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+            ) : null}
+            {equipWhy ? <span className="text-[12.5px] text-danger">{equipWhy}</span> : null}
+          </div>
+        ) : null}
 
-      <div className="mt-3">
-        <p className={label}>Used in {item.usedIn.length ? `· ${item.usedIn.length}` : ""}</p>
-        {item.usedIn.length ? (
+        {note ? <p className={`mt-2 text-[13px] ${note.bad ? "text-danger" : "text-ink-soft"}`}>{note.text}</p> : null}
+      </div>
+
+      {across}
+
+      {item.usedIn.length ? (
+        <div className="mt-3">
+          <p className={label}>Used in · {item.usedIn.length}</p>
           <ul className="max-h-[420px] space-y-1.5 overflow-y-auto pr-1">
             {item.usedIn.map((r) => (
               <RecipeRow
@@ -1074,32 +1088,170 @@ function ItemDetail({
               />
             ))}
           </ul>
-        ) : (
-          <p className="text-[14px] text-ink-soft">No recipe in the game uses it.</p>
-        )}
-      </div>
-
-      {item.comesFrom.length ? (
-        <div className="mt-3">
-          <p className={label}>Comes from</p>
-          <ul className="space-y-0.5 text-[14px] text-ink-soft">
-            {item.comesFrom.slice(0, 6).map((w) => (
-              <li key={w}>{w}</li>
-            ))}
-          </ul>
         </div>
       ) : null}
     </Panel>
   );
 }
 
-/** How many this bag holds, under the item's name: big, to be found at a glance. */
-function BagCount({ n }: { n: number }) {
+/** What kind of thing it is, with the slot gear goes in when the kind does not already say it: "Armor · Head", "Ammunition". */
+const kindOf = (category: string, slot?: string | null): string =>
+  slot && !category.includes(slot) ? `${cap(category)} · ${cap(slot)}` : cap(category);
+
+/**
+ * The top of an item's card: its picture and name, how many this bag holds — big, to be found at a glance — and how
+ * many our other agents carry, then chips for what kind it is, its page in the recipe book and its offers in the hall.
+ */
+function ItemHead({
+  icon,
+  name,
+  here,
+  elsewhere,
+  kinds,
+  book,
+  comesFrom,
+  onTrade,
+}: {
+  icon: ItemIcon | null;
+  name: string;
+  here: number;
+  elsewhere?: Elsewhere;
+  kinds: string[];
+  book?: BookLink;
+  /** Where more comes from, said on the recipe book chip's hover. */
+  comesFrom?: string[];
+  onTrade?: () => void;
+}) {
   return (
-    <p className="my-0.5 flex items-baseline gap-1.5">
-      <span className={`text-[24px] leading-none font-medium tabular-nums ${n ? "text-ink" : "text-ink-soft/70"}`}>{n.toLocaleString()}</span>
-      <span className="font-mono text-[11px] uppercase tracking-[0.12em] text-ink-soft">in the bag</span>
-    </p>
+    <div className="flex items-start gap-3">
+      <span className="grid h-[60px] w-[60px] shrink-0 place-items-center rounded-md border border-rule/50 bg-panel-2/50">
+        <ItemSprite icon={icon} name={name} size={48} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-[16px] leading-tight">{name}</p>
+        <p className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <span className="flex items-baseline gap-1.5">
+            <span className={`text-[24px] font-medium leading-none tabular-nums ${here ? "text-ink" : "text-ink-soft/70"}`}>
+              {here.toLocaleString()}
+            </span>
+            <span className="font-mono text-[11px] uppercase tracking-[0.12em] text-ink-soft">in the bag</span>
+          </span>
+          {elsewhere?.others ? (
+            <span
+              className="font-mono text-[12px] tabular-nums text-ink-soft"
+              title={`${num(elsewhere.others)} more with ${elsewhere.holders} other agent${elsewhere.holders === 1 ? "" : "s"} of ours: who has how many is under Our agents`}
+            >
+              +{num(elsewhere.others)} in {elsewhere.holders} bag{elsewhere.holders === 1 ? "" : "s"}
+            </span>
+          ) : null}
+        </p>
+        <p className="mt-1.5 flex flex-wrap items-center gap-1">
+          {kinds.map((k) => (
+            <span key={k} className={`${chip} border-rule/60 bg-panel-2/50 text-ink-soft`}>
+              {k}
+            </span>
+          ))}
+          <ToBook link={book} from={comesFrom} />
+          <ToHall onOpen={onTrade} />
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/** A small label on the card's head; the pressable ones are drawn in the accent. */
+const chip = "inline-flex items-center whitespace-nowrap rounded-[3px] border px-1.5 py-px font-mono text-[11px] uppercase tracking-[0.1em]";
+const chipLink = `${chip} border-forest/50 text-forest-deep transition-colors hover:border-forest hover:bg-forest/10`;
+
+/** One number worth seeing at a glance on an item's card. */
+interface Fact {
+  key: string;
+  label: string;
+  value: ReactNode;
+  /** A line under the value: the agent's own level, the merchant who pays. */
+  sub?: string;
+  /** The agent falls short of it: drawn in red. */
+  short?: boolean;
+  /** Two columns wide: a skill and a level. */
+  wide?: boolean;
+  title?: string;
+}
+
+const GEAR_STATS = ["attack", "defence", "ranged", "vitality"] as const;
+
+/**
+ * An item's numbers as tiles, from the game's own: gear's stats and the level that wears it, what a meal or a medicine
+ * gives back, a tool's bonuses and the level it works from, and the most a merchant pays after the fee.
+ */
+function factsOf(item: ItemInfo): Fact[] {
+  const out: Fact[] = [];
+  const gate = (key: string, label: string, skill: string, need: number, level: number, verb: string): Fact => ({
+    key,
+    label,
+    value: `${cap(skill)} ${need}`,
+    sub: level >= need ? `you're ${level} ✓` : `you're ${level}`,
+    short: level < need,
+    wide: true,
+    title: `${verb} from ${cap(skill)} ${need}; this agent is ${level}`,
+  });
+  if (item.equip) {
+    const e = item.equip;
+    for (const k of GEAR_STATS) if (e.stats[k] > 0) out.push({ key: k, label: cap(k), value: `+${num(e.stats[k])}` });
+    out.push(gate("wears-at", "Wears at", e.skill, e.requiredLevel, e.level, "Worn"));
+  }
+  if (item.consume) {
+    const c = item.consume;
+    if (c.health > 0) out.push({ key: "health", label: "Health", value: `+${num(c.health)}`, title: `Restores ${num(c.health)} health` });
+    if (c.hunger > 0)
+      out.push({ key: "hunger", label: "Hunger", value: `−${num(c.hunger)}`, title: `Takes ${num(c.hunger)} off hunger: eaten from the Pad` });
+  }
+  if (item.tool) {
+    const t = item.tool;
+    if (t.workPercent) out.push({ key: "work", label: "Work", value: `+${num(t.workPercent)}%`, title: `${cap(t.skill)} tool: +${num(t.workPercent)}% work` });
+    if (t.yieldPercent) out.push({ key: "yield", label: "Yield", value: `+${num(t.yieldPercent)}%`, title: `${cap(t.skill)} tool: +${num(t.yieldPercent)}% yield` });
+    out.push({ key: "breaks", label: "Wear", value: `${num(t.wearPercent)}%`, title: `${num(t.wearPercent)}% wear a use` });
+    out.push(gate("works-at", "Works at", t.skill, t.requiredLevel, t.level, "Works"));
+  }
+  if (item.sellsFor) {
+    const each = +item.sellsFor.perUnit.toFixed(2);
+    out.push({
+      key: "sells",
+      label: "Sells",
+      value: (
+        <>
+          <SpriteIcon icon={CRYSTAL} size={14} />
+          {num(each)}
+        </>
+      ),
+      sub: item.sellsFor.merchant,
+      title: `${item.sellsFor.merchant} pays ${num(each)} crystal each, after the ${SALE_FEE_PERCENT}% fee`,
+    });
+  }
+  // The two-wide tiles first, so the rest pack in around them and no row is left with a gap.
+  return [...out.filter((f) => f.wide), ...out.filter((f) => !f.wide)];
+}
+
+/** The item's numbers, a tile each: a word over a figure, and a line under it when there is more to say. */
+function FactTiles({ facts }: { facts: Fact[] }) {
+  return (
+    // Three across in the card beside the bag; six when the card has the page's width, on a narrow screen.
+    <dl className="mt-3 grid grid-cols-3 gap-1.5 @md:grid-cols-6">
+      {facts.map((f) => (
+        <div
+          key={f.key}
+          title={f.title}
+          className={`min-w-0 rounded border px-2 py-1.5 ${f.wide ? "col-span-2" : ""} ${
+            f.short ? "border-danger/60 bg-danger/5" : "border-rule/50 bg-panel-2/40"
+          }`}
+        >
+          <dt className="truncate font-mono text-[10.5px] uppercase tracking-[0.12em] text-ink-soft">{f.label}</dt>
+          <dd className={`flex items-center gap-1 truncate text-[17px] leading-tight tabular-nums ${f.short ? "text-danger" : "text-ink"}`}>
+            {f.value}
+          </dd>
+          {f.sub ? <dd className={`truncate text-[11.5px] ${f.short ? "text-danger" : "text-ink-soft"}`}>{f.sub}</dd> : null}
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -1109,7 +1261,7 @@ interface BookLink {
   open: () => void;
 }
 
-/** What the link says for each page, and its hover. */
+/** What the chip says for each page, and its hover. */
 const BOOK_LINK: Record<BookPage, { text: string; title: string }> = {
   crafted: { text: "Crafted ↗", title: "Open the recipe that makes it in the recipe book" },
   gathered: { text: "Gathered ↗", title: "Open where it is gathered in the recipe book" },
@@ -1117,43 +1269,31 @@ const BOOK_LINK: Record<BookPage, { text: string; title: string }> = {
 };
 
 /**
- * " · Crafted ↗", " · Gathered ↗" or " · Quest reward ↗": the Crafting tab's recipe book, open on the recipe that makes
- * the item, on where it is gathered, or on the quest that gives it (a quest paper or currency). Nothing for an item
- * with none of them — crystal, a cosmetic.
+ * "Crafted ↗", "Gathered ↗" or "Quest reward ↗": the Crafting tab's recipe book, open on the recipe that makes the
+ * item, on where it is gathered, or on the quest that gives it (a quest paper or currency). Its hover says where more
+ * comes from — each source and recipe, with the level it asks — which the card used to list under "Comes from".
+ * Nothing for an item with none of them: crystal, a cosmetic.
  */
-function ToBook({ link, first = false }: { link?: BookLink; first?: boolean }) {
+function ToBook({ link, from = [] }: { link?: BookLink; from?: string[] }) {
   if (!link) return null;
   const { text, title } = BOOK_LINK[link.page];
+  const shown = from.slice(0, 6);
+  const more = from.length - shown.length;
+  const where = shown.length ? `${shown.join("\n")}${more > 0 ? `\n…and ${more} more` : ""}\n\n` : "";
   return (
-    <>
-      {first ? null : " · "}
-      <button
-        type="button"
-        onClick={link.open}
-        title={title}
-        className="whitespace-nowrap text-forest-deep underline decoration-forest/50 underline-offset-2 hover:decoration-forest"
-      >
-        {text}
-      </button>
-    </>
+    <button type="button" onClick={link.open} title={`${where}${title}`} className={chipLink}>
+      {text}
+    </button>
   );
 }
 
-/** " · Trade hall ↗": the Trade tab's hall, showing only this item's offers. Nothing for an item that cannot trade. */
-function ToHall({ onOpen, first = false }: { onOpen?: () => void; first?: boolean }) {
+/** "Trade ↗": the Trade tab's hall, showing only this item's offers. Nothing for an item that cannot trade. */
+function ToHall({ onOpen }: { onOpen?: () => void }) {
   if (!onOpen) return null;
   return (
-    <>
-      {first ? null : " · "}
-      <button
-        type="button"
-        onClick={onOpen}
-        title="Open the Trade tab with the hall showing only this item's offers"
-        className="whitespace-nowrap text-forest-deep underline decoration-forest/50 underline-offset-2 hover:decoration-forest"
-      >
-        Trade hall ↗
-      </button>
-    </>
+    <button type="button" onClick={onOpen} title="Open the Trade tab with the hall showing only this item's offers" className={chipLink}>
+      Trade ↗
+    </button>
   );
 }
 
@@ -1165,6 +1305,7 @@ function AwayDetail({
   id,
   fleet,
   gear,
+  elsewhere,
   note,
   across,
   onTrade,
@@ -1173,6 +1314,7 @@ function AwayDetail({
   id: string;
   fleet: FleetBags | null;
   gear: WornSlot[];
+  elsewhere?: Elsewhere;
   note: { bad: boolean; text: string } | null;
   across: (name: string) => ReactNode;
   onTrade?: () => void;
@@ -1182,21 +1324,13 @@ function AwayDetail({
   const worn = gear.find((w) => w.item?.id === id);
   const name = meta?.name ?? worn?.item?.name ?? cap(id);
   const icon = meta?.icon ?? worn?.item?.icon ?? null;
+  const kinds = [meta ? cap(meta.category) : null, worn ? `Worn · ${cap(worn.slot)}` : null].filter((k): k is string => k !== null);
   return (
     <Panel title="Item">
-      <div className="flex items-center gap-3">
-        <ItemSprite icon={icon} name={name} size={56} />
-        <div className="min-w-0">
-          <p className="truncate text-[16px]">{name}</p>
-          <BagCount n={0} />
-          <p className="text-[13px] text-ink-soft">
-            {[meta ? cap(meta.category) : null, worn ? `Worn in the ${cap(worn.slot).toLowerCase()} slot` : null].filter(Boolean).join(" · ")}
-            <ToBook link={onBook} first={!meta && !worn} />
-            <ToHall onOpen={onTrade} first={!meta && !worn && !onBook} />
-          </p>
-        </div>
+      <div className="border-b border-rule/50 pb-3">
+        <ItemHead icon={icon} name={name} here={0} elsewhere={elsewhere} kinds={kinds} book={onBook} onTrade={onTrade} />
+        {note ? <p className={`mt-2 text-[13px] ${note.bad ? "text-danger" : "text-ink-soft"}`}>{note.text}</p> : null}
       </div>
-      {note ? <p className={`mt-3 text-[13px] ${note.bad ? "text-danger" : "text-ink-soft"}`}>{note.text}</p> : null}
       {across(name)}
     </Panel>
   );

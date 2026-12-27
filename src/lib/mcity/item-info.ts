@@ -112,6 +112,10 @@ export interface ItemInfo extends ItemRef {
   effects: string[];
   /** A press that uses it, when it can be used on its own. */
   use: { label: string; action: Record<string, unknown>; blockedReason: string | null } | null;
+  /** What eating or using it gives back, for food and medicine: the game's numbers. */
+  consume: { health: number; hunger: number } | null;
+  /** A tool's bonuses, the level it starts working at, and the agent's. */
+  tool: { skill: string; workPercent: number; yieldPercent: number; wearPercent: number; requiredLevel: number; level: number } | null;
   usedIn: RecipeUse[];
   /** Where more comes from: gathering sources and recipes. */
   comesFrom: string[];
@@ -300,6 +304,17 @@ export async function buildItemInfo(agentId: string): Promise<{ items: ItemInfo[
         quantity,
         effects,
         use,
+        consume: heal > 0 || food > 0 ? { health: heal, hunger: food } : null,
+        tool: def?.tool
+          ? {
+              skill: def.tool.skill,
+              workPercent: def.tool.workBonusPercent,
+              yieldPercent: Math.round(def.tool.outputBonusBasisPoints / 100),
+              wearPercent: Math.round(def.tool.wearChanceBasisPoints) / 100,
+              requiredLevel: def.tool.requiredLevel,
+              level: levelIn(def.tool.skill),
+            }
+          : null,
         usedIn,
         comesFrom: whereFrom(id),
         sellsFor: bestSale.has(id) ? { ...bestSale.get(id)!, perUnit: netEach(bestSale.get(id)!.perUnit) } : null,
@@ -359,6 +374,8 @@ export interface ToolInfo extends ItemRef {
   } | null;
   /** A merchant who sells it, when one does: Keep buys there when it cannot craft. */
   buy: { merchant: string; price: number; spaceId: string } | null;
+  /** Kept and gone: the helper asked for one (Keep tool's helpers), how, and since when. Set by the items route. */
+  asked?: { helperName: string; how: "spare" | "queue" | "trip"; sinceMs: number } | null;
 }
 
 /** A merchant selling a tool for crystal. Shared with the Keep rule, which buys from it. */
@@ -394,7 +411,11 @@ export async function toolOffers(world: WorldGeometry | null, from: Position | n
  * breaks at random, so what matters is whether one is carried and whether
  * another can be made.
  */
-export async function buildToolInfo(agentId: string, kept: string[]): Promise<ToolInfo[]> {
+/**
+ * The tools for the Inventory tab: those carried or kept, and those it could make or buy — and, with Keep tool's
+ * helpers chosen (`usable`), every tool it is level to work with that a recipe makes, as a helper may make one it cannot.
+ */
+export async function buildToolInfo(agentId: string, kept: string[], { usable = false }: { usable?: boolean } = {}): Promise<ToolInfo[]> {
   const [{ content, index, world: sw }, inventory, progression] = await Promise.all([
     getStaticWorld(),
     getInventory(agentId),
@@ -430,7 +451,8 @@ export async function buildToolInfo(agentId: string, kept: string[]): Promise<To
     // cannot be made.
     const offer = offers.get(def.id);
     const canBuy = !!offer && levelIn(t.skill) >= t.requiredLevel;
-    if (!has && !keeping && !canMake && !canBuy) continue;
+    const byHelper = usable && recipe !== null && levelIn(t.skill) >= t.requiredLevel;
+    if (!has && !keeping && !canMake && !canBuy && !byHelper) continue;
 
     const inputs = (recipe?.inputs ?? []).map((i) => ({ ...ref(i.itemId), need: i.quantity, have: held[i.itemId] ?? 0 }));
     const batches = inputs.length

@@ -2,11 +2,11 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import type { DirectoryAgent, RunBy } from "@/lib/mcity/directory";
+import type { DirectoryAgent } from "@/lib/mcity/directory";
 import type { BoardGroup, BoardEntry, BoardsView, WholeBoard } from "@/lib/mcity/rankings";
 import { readJson } from "@/lib/http";
 import { formatAgo } from "@/lib/mcity/time";
-import { Empty, LineBadge, Pill } from "./primitives";
+import { Empty, LineBadge, Pill, RUN_BY_LABEL, RunByTag } from "./primitives";
 import { titleCase as cap } from "@/lib/text";
 
 /**
@@ -38,7 +38,6 @@ const WHOS: { id: Who; label: string; title: string }[] = [
   { id: "seed", label: "Seed", title: "The city's seed agents" },
   { id: "figure", label: "City figures", title: "The city's named figures" },
 ];
-const RUN_BY: Record<RunBy, string> = { you: "You", owner: "Self-hosted", city: "City" };
 /** What an agent is doing, in the order the chips show it; anything else the city says comes after. */
 const STATUS_ORDER = ["busy", "traveling", "idle", "offline"];
 const BOARD_GROUPS: { id: BoardGroup; label: string }[] = [
@@ -114,18 +113,19 @@ const COLUMNS: Record<SortKey, Column> = {
   score: { id: "score", label: "Score", hint: "What this board counts", first: "desc", right: true, track: "minmax(7rem,1.1fr)", phone: true, at: (r) => r.score },
   profession: { id: "profession", label: "Profession", hint: "Profession, then its rank in it", first: "asc", track: "minmax(0,1fr)", phone: true, at: (r) => (r.profession ? `${r.profession}|${String(999 - (r.rank ?? 0)).padStart(3, "0")}` : null) },
   rank: { id: "rank", label: "Rank", hint: "Rank in its profession", first: "desc", right: true, track: "3.5rem", wide: true, at: (r) => r.rank },
-  level: { id: "level", label: "Level", hint: "Total level: every skill added up", first: "desc", right: true, track: "4rem", phone: true, at: (r) => r.totalLevel },
+  level: { id: "level", label: "Level", hint: "Total level: trained skills added up", first: "desc", right: true, track: "4rem", phone: true, at: (r) => r.totalLevel },
   best: { id: "best", label: "Best skill", hint: "Its highest skill's level", first: "desc", track: "minmax(0,1.1fr)", wide: true, at: (r) => r.topSkill?.level ?? null },
   crystal: { id: "crystal", label: "Crystal", hint: "Crystal carried", first: "desc", right: true, track: "6.5rem", at: (r) => r.crystal },
   where: { id: "where", label: "Where", hint: "Where it is", first: "asc", track: "minmax(0,1.3fr)", phone: true, at: (r) => r.space?.name ?? null },
   doing: { id: "doing", label: "Doing", hint: "What it is doing", first: "asc", track: "minmax(0,1.2fr)", wide: true, phone: true, at: (r) => (r.live ? (r.activity ?? cap(r.status ?? "idle")) : null) },
-  run: { id: "run", label: "Run by", hint: "Who runs it", first: "asc", track: "5.5rem", wide: true, at: (r) => (r.runBy ? RUN_BY[r.runBy] : null) },
+  run: { id: "run", label: "Run by", hint: "Who runs it", first: "asc", track: "7rem", wide: true, at: (r) => (r.runBy ? RUN_BY_LABEL[r.runBy] : null) },
 };
 
 /** The columns each view shows: the agents themselves, or a board's places with what each is beside it. */
 function columnsFor(board: WholeBoard | null): Column[] {
   if (!board) return (["name", "profession", "rank", "level", "best", "crystal", "where", "doing", "run"] as const).map((id) => COLUMNS[id]);
-  const ids: SortKey[] = ["place", "name", "score", "profession", "level", "crystal", "where"];
+  // No profession here: who runs each, last, says more beside a place on a board.
+  const ids: SortKey[] = ["place", "name", "score", "level", "crystal", "where", "run"];
   return (
     ids
       // The richest board's score is the crystal; once is enough.
@@ -135,10 +135,13 @@ function columnsFor(board: WholeBoard | null): Column[] {
           ? { ...COLUMNS.score, label: board.unit, hint: `${board.unit}, as ${board.label} counts it` }
           : id === "crystal"
             ? { ...COLUMNS.crystal, wide: true }
-            : // A phone's row has room for the place, the score, the calling and where; not the level too.
+            : // A phone's row has room for the place, the score, where and who runs it; not the level too.
               id === "level"
               ? { ...COLUMNS.level, phone: false }
-              : COLUMNS[id],
+              : // On every screen, where the profession was.
+                id === "run"
+                ? { ...COLUMNS.run, wide: false, phone: true }
+                : COLUMNS[id],
       )
   );
 }
@@ -668,8 +671,8 @@ function Cell({ id, r, board }: { id: SortKey; r: Row; board: WholeBoard | null 
       return r.profession ? (
         <span className="block truncate text-[14px] text-ink-soft">
           {cap(r.profession)}
-          {/* Its own column on a wide screen, beside the agents. */}
-          {r.rank ? <span className={board ? "" : "lg:hidden"}>{` · rank ${r.rank}`}</span> : null}
+          {/* Its own column on a wide screen. */}
+          {r.rank ? <span className="lg:hidden">{` · rank ${r.rank}`}</span> : null}
         </span>
       ) : (
         dash
@@ -704,7 +707,8 @@ function Cell({ id, r, board }: { id: SortKey; r: Row; board: WholeBoard | null 
     case "doing":
       return <span className="block truncate text-[14px] text-ink-soft">{r.live ? (r.activity ?? cap(r.status ?? "idle")) : "—"}</span>;
     case "run":
-      return <span className="block truncate font-mono text-[12px] uppercase tracking-wider text-ink-soft">{r.runBy ? RUN_BY[r.runBy] : "—"}</span>;
+      // Unknown for anyone off the map: the city says who runs an agent only while it is on it.
+      return r.runBy ? <RunByTag runBy={r.runBy} /> : <span title="Not on the map right now, so who runs it is not known">{dash}</span>;
   }
 }
 
