@@ -3,7 +3,7 @@ import { expandRows, regionPath, type TileClass } from "./geometry";
 /**
  * A space, ready to draw as a guide map: smooth terrain paths plus the named
  * places on it, all in tile units — the same model
- * midnightcity.directory draws from, built here from the app's own read of the
+ * nocturne.directory draws from, built here from the app's own read of the
  * game's static world.
  *
  * Pure: the server builds it once per space and content version (spacemodel.ts).

@@ -151,7 +151,7 @@ if (lin) {
   gate(".deb Version", f.Version === version, f.Version);
   gate(".deb Architecture", f.Architecture === "amd64", f.Architecture);
   gate(".deb Maintainer is the public project address", f.Maintainer === "Nocturne Controller Lite <josh@midnightcity.directory>", f.Maintainer);
-  gate(".deb Homepage", f.Homepage === "https://midnightcity.directory/download", f.Homepage);
+  gate(".deb Homepage", f.Homepage === "https://nocturne.directory/download", f.Homepage);
   gate(".deb Section", f.Section === "games", f.Section);
   const depends = f.Depends ?? "";
   for (const need of ["libgtk-3-0", "libnss3", "libnotify4", "xdg-utils", "libasound2t64 | libasound2", "libgbm1"]) gate(`.deb depends on ${need}`, depends.split(/,\s*/).includes(need), "");

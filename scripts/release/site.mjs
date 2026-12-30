@@ -64,7 +64,7 @@ export async function rangeCheck(name) {
 }
 
 export async function downloadPage() {
-  const res = await fetch("https://midnightcity.directory/download", { headers: noCache, signal: AbortSignal.timeout(20_000) });
+  const res = await fetch("https://nocturne.directory/download", { headers: noCache, signal: AbortSignal.timeout(20_000) });
   return { status: res.status, text: await res.text() };
 }
 

@@ -1,7 +1,7 @@
 /**
  * Walking on a map, for drawing: which tiles an agent can stand on, a
  * shortest way between two of them, and how long the walk takes. The
- * same as midnightcity.directory's, on this app's model.
+ * same as nocturne.directory's, on this app's model.
  *
  * Measured, not documented: an agent walks a tile every game tick in the four
  * straight directions, always by a shortest way over walkable tiles. Which of

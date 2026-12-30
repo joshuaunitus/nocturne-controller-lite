@@ -17,7 +17,7 @@ export const RELEASES = process.env.LITE_RELEASE_ROOT ? resolve(process.env.LITE
 /** The download site's project, whose wrangler uploads (and whose manifest rules check.mjs borrows). */
 export const SITE = process.env.LITE_DOWNLOADS_SITE ? resolve(process.env.LITE_DOWNLOADS_SITE) : resolve(ROOT, "..", "directory");
 
-export const DOWNLOAD_PAGE = "https://midnightcity.directory/download";
+export const DOWNLOAD_PAGE = "https://nocturne.directory/download";
 export const FILES_URL = `${DOWNLOAD_PAGE}/controller-lite`;
 export const MANIFEST_URL = `${FILES_URL}/latest.json`;
 export const BUCKET = "midnightcity-downloads";

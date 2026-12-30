@@ -1,6 +1,6 @@
 /**
  * Turning the game's tile grid into smooth map shapes drawn as
- * midnightcity.directory draws them, so a map reads the same in both.
+ * nocturne.directory draws them, so a map reads the same in both.
  *
  * A grid says, tile by tile, whether a spot is road, open ground, water or
  * blocked. Drawn as squares it reads like a spreadsheet. Here each kind of

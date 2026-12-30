@@ -75,7 +75,7 @@ Left out on purpose:
 
 The easy way: an installer, no Node or terminal needed. (On a Mac there is no
 app yet: see [Local](#local), below.) Everything is at
-<https://midnightcity.directory/download> (or build it yourself: see
+<https://nocturne.directory/download> (or build it yourself: see
 [Building the desktop app](#building-the-desktop-app)). Up to 0.1.8 it was called
 Midnight City Controller Lite, and those files carry that name.
 

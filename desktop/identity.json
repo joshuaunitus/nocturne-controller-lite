@@ -5,6 +5,6 @@
   "packageName": "midnight-city-controller-lite",
   "filePrefix": "Nocturne-Controller-Lite",
   "maintainer": "Nocturne Controller Lite <josh@midnightcity.directory>",
-  "downloadPage": "https://midnightcity.directory/download",
-  "updateUrl": "https://midnightcity.directory/download/controller-lite/latest.json"
+  "downloadPage": "https://nocturne.directory/download",
+  "updateUrl": "https://nocturne.directory/download/controller-lite/latest.json"
 }
