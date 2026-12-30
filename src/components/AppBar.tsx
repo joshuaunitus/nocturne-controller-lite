@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { CityWatch } from "./CityWatch";
+import { Logo } from "./Logo";
 import { ThemeToggle } from "./ThemeToggle";
 
 /**
@@ -14,8 +15,8 @@ import { ThemeToggle } from "./ThemeToggle";
  * the theme. It stands down on the sign-in page, which has nowhere to go yet.
  *
  * It fits rather than scrolls: on a phone the tabs run tighter and smaller,
- * and the wordmark waits for a wide window, with the NC disc alone standing for
- * it in between — so both tabs show whole from 360 px up.
+ * and the wordmark waits for a wide window, with the logo's moon alone standing
+ * for it in between — so both tabs show whole from 360 px up.
  * The tab strip can still scroll sideways, for anything narrower than that.
  */
 const TABS = [
@@ -38,12 +39,8 @@ export function AppBar() {
   return (
     <header className="sticky top-0 z-30 h-[var(--appbar-h)] border-b border-rule/70 bg-paper/95 backdrop-blur">
       <div className="flex h-full items-center gap-2 px-3 sm:gap-6 sm:px-6">
-        <Link href="/agents" className="hidden shrink-0 items-center gap-2.5 sm:flex" aria-label="Nocturne Controller Lite — our agents">
-          <span aria-hidden="true" className="flex h-[30px] w-[30px] items-center justify-center rounded-full bg-[#f2b134] font-cond text-[14px] font-bold text-[#0f1216]">
-            NC
-          </span>
-          <span className="sign hidden text-[19px] leading-none tracking-[0.04em] text-ink lg:inline">Nocturne</span>
-          <span className="hidden font-mono text-[10px] uppercase tracking-[0.16em] text-ink-soft lg:inline">Controller Lite</span>
+        <Link href="/agents" className="hidden shrink-0 sm:block" aria-label="Nocturne Controller Lite — our agents">
+          <Logo />
         </Link>
         <nav aria-label="Sections" className="no-scrollbar flex h-full min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto overflow-y-hidden">
           {TABS.map((t) => {

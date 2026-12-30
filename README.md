@@ -108,7 +108,7 @@ Then, on either system, add your account's API key on the *Keys* page. The
 empty *Agents* page walks through where to get one.
 
 Lite opens in a window of its own. **Closing the window does not stop it**: it
-keeps running in the tray (the amber NC icon by the clock, or in the panel), so
+keeps running in the tray (the moon with an N by the clock, or in the panel), so
 your agents' switches keep working. Its menu — the tray icon's, and the
 window's own App menu (Alt) — has:
 
@@ -963,9 +963,10 @@ on a Windows drive: NTFS has no exec bits to give them.
   installed copy's; `--data-dir=<absolute path>` picks another, for tests.
 - `--hidden` starts in the tray alone; `--quit` tells a running copy to quit
   (saving first).
-- The icons are drawn by `npm --prefix desktop run icons` (on Windows, whose
-  Bahnschrift the letters use) and kept in `desktop/assets` and, for Linux,
-  `desktop/build/icons`.
+- The icons are drawn from the logo (`src/components/mark.json`) by
+  `npm --prefix desktop run icons` and kept in `desktop/assets` and, for Linux,
+  `desktop/build/icons`. The browser tab's are `icon.svg`, `favicon.ico` and
+  `apple-icon.png` in `src/app`.
 - If electron-builder stops on a symlink permission error while unpacking its
   tools, turn on Windows' Developer Mode and run it again.
 
@@ -994,9 +995,11 @@ place that says which app it is:
 | `downloadPage` | Where the app sends people for a new version. |
 | `updateUrl` | Where it looks for one. `null` turns the check off; left as it is, your users are told to download the official version over yours. |
 
-Draw icons of your own too (`npm --prefix desktop run icons`), and choose a name
-that does not suggest the game's makers are behind it. The menus still say
-"Controller Lite" here and there: search `desktop/` and `src/` for it.
+Give it a logo and icons of your own too: `src/components/Logo.tsx` and
+`mark.json`, `desktop/loading.html`, then `npm --prefix desktop run icons` and
+the three icon files in `src/app`. And choose a name that does not suggest the
+game's makers are behind it. The menus still say "Controller Lite" here and
+there: search `desktop/` and `src/` for it.
 
 ### Using the game's things
 

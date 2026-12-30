@@ -583,7 +583,8 @@ function showWindow(opts = {}) {
     minWidth: 360,
     minHeight: 480,
     title: PRODUCT,
-    icon: asset("icon.png"),
+    // Windows picks the drawing made for each size out of an .ico; a .png it shrinks, and the mark blurs.
+    icon: asset(windows ? "icon.ico" : "icon.png"),
     backgroundColor: "#0f1216",
     autoHideMenuBar: true,
     show: false,

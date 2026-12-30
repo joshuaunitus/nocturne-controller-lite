@@ -1,4 +1,5 @@
 import { LoginForm } from "@/components/LoginForm";
+import { Logo } from "@/components/Logo";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { isPasswordSet } from "@/lib/mcity/auth";
 
@@ -23,7 +24,9 @@ export default async function LoginPage({
     <main className="mx-auto flex min-h-screen max-w-sm flex-col justify-center px-5 py-10">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-[32px] leading-[1]">Nocturne Controller Lite</h1>
+          <h1 aria-label="Nocturne Controller Lite">
+            <Logo large />
+          </h1>
           <p className="mt-2.5 text-[16px] text-ink-soft">
             {setup
               ? "This server can be reached from somewhere other than the machine running it, so it needs a password before it will serve anything."

@@ -24,6 +24,8 @@
   /* The accent: the switch that is on, the tab you are on, the button to press. */
   --color-forest: #a86c00;
   --color-forest-deep: #6e4600;
+  /* The moon in the logo (components/Logo.tsx). */
+  --color-moon: #d48a00;
   --color-bark: #8a6a45;
   /* A warning, kept apart from the accent. */
   --color-amber: #b9480f;
@@ -90,6 +92,7 @@
   --color-rule: #3a4350;
   --color-forest: #f2b134;
   --color-forest-deep: #ffd27a;
+  --color-moon: #f2b134;
   --color-bark: #c9a27a;
   --color-amber: #ff8f4d;
   --color-danger: #f0626a;
@@ -130,6 +133,7 @@
     --color-rule: #3a4350;
     --color-forest: #f2b134;
     --color-forest-deep: #ffd27a;
+    --color-moon: #f2b134;
     --color-bark: #c9a27a;
     --color-amber: #ff8f4d;
     --color-danger: #f0626a;
