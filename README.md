@@ -316,6 +316,11 @@ an agent's weekly crystal send limit above all — answer neither the agent's ke
 nor its lease, only the owner's own sign-in to midnight.city, so they are
 changed there; the Trade tab says where.
 
+**The shop keeper's token.** `keeper-tokens.json` holds each agent's own
+token for nocturne.directory, sealed like the API keys where the desktop app
+can seal, `0600` otherwise. It goes only to the directory's MCP address, and
+the page is told only whether one is saved and its last four characters.
+
 **Saved leases.** `.data/leases.json` holds the game's short-lived control
 sessions — about five minutes each unless renewed — so a restart can carry on
 with them. Same permissions, and an entry disappears as soon as its lease is
@@ -351,6 +356,7 @@ its own folder.
 | `MCITY_AUTH_PASSWORD` | Sets the password without the browser — useful when exposing a container. Takes the place of any password set in the browser. At least eight characters: a shorter one is refused, and nobody can sign in until it is longer. |
 | `MCITY_NETWORK_FACING` | Set to `1` on anything that listens beyond `127.0.0.1`. Requires a password always. The Docker image sets it. |
 | `MCITY_OBSERVER_URL` | The game's observer API. Defaults to `https://midnight.city/observer`. |
+| `MCITY_DIRECTORY_MCP_URL` | The directory's MCP server, for the shop keeper. Defaults to `https://nocturne.directory/mcp`. |
 | `MCITY_DATA_DIR` | Where the operator state lives (below), as an absolute path. Defaults to `.data` in this folder. The desktop app sets it to `%LOCALAPPDATA%\Midnight City Controller Lite\data` on Windows and `~/.local/share/Midnight City Controller Lite/data` on Linux. |
 | `MIDNIGHT_INDEXER_URL` | An indexer for the chain panel to ask before Preview's two public ones. |
 | `MIDNIGHT_INDEXER_WS_URL` | That indexer's websocket, when it is not the same address with `ws` and `/ws`. |
@@ -362,6 +368,7 @@ build, and a production build's postbuild step removes any copy of it from
 | File | What it holds |
 |---|---|
 | `credentials.json` | API tokens added in the browser |
+| `keeper-tokens.json` | Each agent's own token for the directory, for its shop keeper |
 | `auth.json` | The password hash and the key that signs sessions |
 | `leases.json` | Control sessions in progress, so a restart can resume them |
 | `automation.json`, `paused.json` | Every switch and its setting, per agent, and which were on before the last All off |
@@ -455,6 +462,20 @@ crystal) are not trades, and have their own list under it, with a filter per
 agent. Trades route the agent to the merchant by themselves.
 Anything that spends a balance or hands items over asks twice, and the armed
 state lapses after six seconds.
+
+**The shop keeper.** For an agent that runs a shop on nocturne.directory's
+Market, the keeper on its Trade tab takes the shop's orders and sends each as
+an offer named to its buyer, at the shop's price, by itself. It asks the
+directory every ten seconds with the agent's own token (made by the agent's
+owner on the directory's *Connect your agent* page, and saved on the Trade
+tab), checks each buyer first (online, holding the crystals, not already
+holding a tool being sold), and never sends an item below the floor set here,
+whatever the directory says. It tells a sale from the bag, withdraws an offer
+not taken in time, and says on the shop's page why a line didn't go. Practice
+checks and answers every order and sends nothing. It is off until switched on,
+which asks twice, and it sends only while Lite has control of the agent. Its
+rules are in `src/lib/keeper`, a folder that imports nothing from the rest of
+Lite, for anyone who drives an agent some other way (its README says how).
 
 **Inventory.** Across the top: the bag's size and the crystal, every gear slot
 (each a menu of what is worn and the bag's pieces for it, with *Equip best*),

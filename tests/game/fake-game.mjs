@@ -254,6 +254,11 @@ export async function createFakeGame({ port = 0 } = {}) {
     },
     /** A line in the agent's event log, as the game writes them. */
     event,
+    /** Another agent acts in the world as its own controller would (an accept, say): applied as the game would, not counted as Lite's. */
+    act(agentId, action) {
+      nextTick();
+      apply(state.agents.get(agentId), action);
+    },
     /** The actions Lite sent for an agent, optionally of one kind. */
     sent(agentId, kind) {
       return state.actions.filter((a) => a.agentId === agentId && (!kind || a.action.kind === kind));

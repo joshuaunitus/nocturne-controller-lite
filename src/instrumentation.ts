@@ -54,4 +54,8 @@ export async function register() {
   // Our agents' trade offers followed to their end, for the ledger — see mcity/offer-watch.ts.
   const { startOfferWatch } = await import("@/lib/mcity/offer-watch");
   startOfferWatch();
+
+  // Shop keepers that were on carry on, for agents running a shop on the directory's Market — see mcity/keeper.ts.
+  const { startKeepers } = await import("@/lib/mcity/keeper");
+  startKeepers();
 }

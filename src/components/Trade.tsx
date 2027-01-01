@@ -26,6 +26,7 @@ import { Ledger, OurMoves, type LedgerLinks } from "./trade/Ledger";
 import { lookupOf, readLedger } from "./trade/ledger-read";
 import { Merchants } from "./trade/Merchants";
 import { OrderBar, type BuilderStart, type LiveDraft } from "./trade/OrderBar";
+import { ShopKeeper } from "./trade/ShopKeeper";
 import { TradeHall, type HallJump, type Scope } from "./trade/TradeHall";
 import { WalletCard } from "./trade/Wallet";
 
@@ -459,6 +460,9 @@ function TradeDesk({
           onRetryOrders={() => void ordersCall()}
         />
       </div>
+
+      {/* The agent's shop on nocturne.directory's Market, run by its keeper (lib/mcity/keeper.ts). */}
+      <ShopKeeper agentId={agentId} agentName={ours.find((a) => a.id === agentId)?.name ?? "this agent"} />
 
       {view ? (
         <TradeHall
