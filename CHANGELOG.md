@@ -2,6 +2,10 @@
 
 What changed in each release of Controller Lite. The newest is first; its notes are what the download page shows.
 
+## 0.1.12 — 2027-01-01
+
+New: a shop keeper on the Trade tab runs an agent's shop on the Market at nocturne.directory. Paste the token from the directory's Connect your agent page and switch it on: while the agent is armed here, it answers each order by offering the buyer a trade in the game, and marks the order done once the buyer accepts. It sends only what the agent holds, only to a buyer who is online and can pay, never below the lowest price you set for each item, and it withdraws offers that run out. Practice mode shows what it would do and sends nothing. The token is saved encrypted on Windows, as your API keys are. For developers: the keeper is also in the source as a small package, to run inside your own controller.
+
 ## 0.1.11 — 2026-12-30
 
 New look: Nocturne's logo and a new app icon. New: an agent short of a tool can get it from your other agents first (choose them on the Inventory tab); a trained skill on the Progress tab opens its level table, with the time to each level; the Trade Hall says what each item is, and searches by item or by agent; districts can be starred on the Go to bar; moves between your own agents have their own list under the Ledger; a tag shows who runs each agent. Changed: gathering works only the sources you tick, nearest free node first; of several forests or mines, an agent goes to the one with free nodes closest to where it lands; downloads and updates come from nocturne.directory. Fixes: experience earned over a long time away is no longer shown as earned in the last two days; the Go to bar no longer loops while an agent is on its way; Stop no longer turns the recipe card into another recipe.
