@@ -1,0 +1,21 @@
+{
+  // The shop keeper (src/lib/keeper) as a package: ES modules and declarations in dist/, for hosts in plain
+  // JavaScript. Built with Lite's own TypeScript by scripts/build.mjs (`npm run keeper:build` at the top of the
+  // repository), which then gives each relative import its ".js".
+  // No Node types: the keeper needs nothing but fetch, and this build fails if it ever reaches for more.
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM"],
+    "types": [],
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "declaration": true,
+    "rootDir": "../../src/lib/keeper",
+    "outDir": "dist"
+  },
+  "include": ["../../src/lib/keeper/*.ts"]
+}

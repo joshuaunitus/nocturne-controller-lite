@@ -476,6 +476,8 @@ checks and answers every order and sends nothing. It is off until switched on,
 which asks twice, and it sends only while Lite has control of the agent. Its
 rules are in `src/lib/keeper`, a folder that imports nothing from the rest of
 Lite, for anyone who drives an agent some other way (its README says how).
+`packages/shop-keeper` builds it into `nocturne-shop-keeper`, a package for
+hosts in plain JavaScript.
 
 **Inventory.** Across the top: the bag's size and the crystal, every gear slot
 (each a menu of what is worn and the bag's pieces for it, with *Equip best*),
@@ -899,6 +901,7 @@ npm run build      # production build, also the standalone output for Docker
 npm start          # the production build, on 127.0.0.1:3002
 npm run typecheck  # tsc --noEmit --incremental false
 npm run lint       # oxlint, configured in .oxlintrc.json
+npm run keeper:build  # the shop keeper as a JavaScript package, in packages/shop-keeper/dist
 ```
 
 `npm run test:game` (after `npm run build`) runs Lite's real server against a

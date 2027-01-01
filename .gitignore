@@ -15,6 +15,9 @@ data.tgz
 desktop/.stage
 desktop/dist
 
+# The shop keeper's package, built (npm run keeper:build).
+packages/shop-keeper/dist
+
 # The game's own world file and saved copies of the game are not ours to share.
 static-world*.json*
 game-snapshots

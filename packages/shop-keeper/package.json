@@ -1,0 +1,41 @@
+{
+  "name": "nocturne-shop-keeper",
+  "version": "0.1.0",
+  "description": "Runs an agent's shop on nocturne.directory's Market from inside the program that already drives the agent: each order line goes out as one named trade offer.",
+  "keywords": [
+    "nocturne",
+    "shop",
+    "keeper",
+    "agent",
+    "mcp"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/joshuaunitus/nocturne-controller-lite.git",
+    "directory": "packages/shop-keeper"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "prepack": "npm run build"
+  }
+}
