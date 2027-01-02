@@ -33,9 +33,25 @@ const OPEN_OFFERS_MAX = 5;
 /** A line taken and its offer not seen this long after sending: it didn't go through. */
 const SEND_SETTLE_MS = 45_000;
 const LOG_KEPT = 60;
+/**
+ * A failure that may pass by itself (the directory or the game busy for a moment, a connection dropped) is said only
+ * once it has lasted this long, three rounds: the next round usually goes through, and a log full of red lines that
+ * fixed themselves hides the one that didn't.
+ */
+const FAIL_GRACE_MS = 30_000;
 
 /** A problem the operator can act on; its words go in the keeper's log as they are. */
 export class KeeperError extends Error {}
+
+/**
+ * Whether a failure is said at once: one the operator must act on (KeeperError), or a server's refusal (a 4xx status
+ * on the error, as McpError carries, other than 429). Anything else waits out FAIL_GRACE_MS first.
+ */
+function sayAtOnce(err: unknown): boolean {
+  if (err instanceof KeeperError) return true;
+  const status = (err as { status?: unknown } | null)?.status;
+  return typeof status === "number" && status >= 400 && status < 500 && status !== 429;
+}
 
 export interface KeeperOptions {
   /** The shop's agent: the one whose offers these are. */
@@ -101,6 +117,8 @@ export function createKeeper(opts: KeeperOptions): Keeper {
   let lastAskAt: number | null = null;
   let lastOkAt: number | null = null;
   let error: string | null = null;
+  /** When the failures now running began, if one is running: the first is held for FAIL_GRACE_MS. */
+  let failingSince: number | null = null;
   let view: ShopView["shop"] | null = null;
   let items: Omit<KeeperItem, "floor" | "belowFloor">[] = [];
   let lines: OrderLine[] = [];
@@ -190,7 +208,6 @@ export function createKeeper(opts: KeeperOptions): Keeper {
     const stock = Object.fromEntries(Object.entries(bag).filter(([id, n]) => id !== "crystal" && Number.isInteger(n) && n >= 0));
     const d = await shop.orders(stock);
     lastOkAt = Date.now();
-    error = null;
     view = d.shop;
     items = (Array.isArray(d.items) ? d.items : []).map((i) => ({ itemId: i.itemId, name: i.name, lot: i.lot, price: i.price, maxQty: i.maxQty, each: i.price / i.lot }));
     lines = Array.isArray(d.orders) ? d.orders : [];
@@ -299,13 +316,21 @@ export function createKeeper(opts: KeeperOptions): Keeper {
         if (Date.now() - lastRoundAt >= POLL_MS || !outNow()) {
           lastRoundAt = Date.now();
           await round();
+          // A whole round through: whatever was wrong has passed.
+          error = null;
+          failingSince = null;
         } else {
+          // A look through clears nothing: the rounds between looks may still be failing.
           await watch();
         }
       } catch (err) {
         const text = err instanceof Error ? err.message : "Something went wrong.";
-        if (error !== text) note("bad", text);
-        error = text;
+        const now = Date.now();
+        failingSince ??= now;
+        if (error !== null || sayAtOnce(err) || now - failingSince >= FAIL_GRACE_MS) {
+          if (error !== text) note("bad", text);
+          error = text;
+        }
       } finally {
         busy = false;
       }

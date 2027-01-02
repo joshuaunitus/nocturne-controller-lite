@@ -65,6 +65,68 @@ describe("the package", () => {
   });
 });
 
+describe("a failure in the log", () => {
+  test("one that passes within three rounds isn't written; one that lasts is, once; a refusal at once", async () => {
+    const { createKeeper, KeeperError, McpError, POLL_MS } = await import("nocturne-shop-keeper");
+    const realNow = Date.now;
+    let now = realNow();
+    Date.now = () => now;
+    try {
+      let fault = null;
+      const shop = {
+        async orders() {
+          if (fault) throw fault;
+          return { shop: { id: "s1", slug: "s", name: "S", open: true }, items: [], orders: [] };
+        },
+        async update() {},
+      };
+      const game = {
+        bag: async () => ({ crystal: 10 }),
+        receiverBag: async () => null,
+        openOffers: async () => [],
+        offer: async () => ({ ok: false, detail: "not in this test" }),
+        withdraw: async () => false,
+        locked: async () => false,
+        isTool: async () => false,
+      };
+      const keeper = createKeeper({ agentId: "a1", game, shop, sent: { get: () => undefined, put() {} }, rules: () => ({ floors: {}, practice: false }) });
+      const round = async (f) => {
+        fault = f;
+        now += POLL_MS;
+        await keeper.step();
+      };
+      const said = () => keeper.state().log.filter((l) => l.tone === "bad").map((l) => l.text);
+      const busy = new McpError("shop_orders: the server sent no result (HTTP 500).", null, 500);
+
+      await round(null);
+      // The directory busy for three rounds (20 s), then through: nothing written, nothing shown.
+      for (let i = 0; i < 3; i++) await round(busy);
+      assert.deepEqual(said(), []);
+      assert.equal(keeper.state().error, null);
+      await round(null);
+      assert.equal(keeper.state().healthy, true);
+
+      // Busy for four rounds (30 s): written once, shown until a round goes through.
+      for (let i = 0; i < 6; i++) await round(busy);
+      assert.deepEqual(said(), [busy.message]);
+      assert.equal(keeper.state().error, busy.message);
+      await round(null);
+      assert.equal(keeper.state().error, null);
+
+      // A refusal (401) and a problem the operator must act on: written at once.
+      const refused = new McpError("The server refused the token.", null, 401);
+      await round(refused);
+      assert.equal(keeper.state().error, refused.message);
+      await round(null);
+      const unarmed = new KeeperError("This agent isn't under control here.");
+      await round(unarmed);
+      assert.deepEqual(said(), [unarmed.message, refused.message, busy.message]);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+});
+
 describe("the README's example host, in plain JavaScript", () => {
   let fake;
   let dir;

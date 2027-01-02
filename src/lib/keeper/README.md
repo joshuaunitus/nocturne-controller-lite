@@ -83,6 +83,10 @@ Paths are on the observer API, `https://midnight.city/observer`.
   offers read where the offer disappeared.
 - A line that can't go is reported failed. The buyer reads a plain reason on the
   shop's page, and the game's own words stay in your log.
+- A failure that may pass by itself, such as the directory or the game busy for
+  a moment or a dropped connection, goes in the log only once it has lasted 30
+  seconds (three rounds). A refusal (a 4xx answer other than 429) and a
+  `KeeperError` go in at once.
 
 ## The directory's side
 
